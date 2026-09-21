@@ -10,7 +10,14 @@
 #                     the platform ones first (they are tried first).
 #   archive         — zip | tar | auto (auto = by the file extension)
 #   binary          — the executable's name inside the archive (guessed otherwise)
-#   needs_checksum  — check the downloaded archive against the release's checksums.txt (when present)
+#   version         — a release tag ("v2.6.6") or latest (the default). A pin gives
+#                     a reproducible install: `init` downloads nothing if
+#                     that version is already installed, and reports "up to date".
+#   needs_checksum  — check the downloaded archive against the release's checksums.txt (when present);
+#                     if the release has no checksum for the asset, the install
+#                     goes through with a "not verified" warning.
+#   sha256          — {asset name: hex digest} for releases without checksums.txt
+#                     (makes sense only together with version). A mismatch is an error.
 #   check_deps      — external dependencies (for example, nmap for RustScan)
 #   interactive_input — static CLI flags the adapter inserts into argv
 #
