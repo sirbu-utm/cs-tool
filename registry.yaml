@@ -1,0 +1,134 @@
+# registry.yaml — the single declarative source of truth about the tools.
+#
+# Each entry describes an external prebuilt binary that cyberfw
+# downloads from GitHub Releases, unpacks into tools_bin/ and runs.
+#
+# Fields (see cyberfw/manager/registry.py -> ToolSpec):
+#   repo            — "<owner>/<name>" on GitHub
+#   asset_patterns  — fnmatch masks on the full asset name; merged with the
+#                     masks from cyberfw/manager/platform_map.asset_patterns(),
+#                     the platform ones first (they are tried first).
+#   archive         — zip | tar | auto (auto = by the file extension)
+#   binary          — the executable's name inside the archive (guessed otherwise)
+#   needs_checksum  — check the downloaded archive against the release's checksums.txt (when present)
+#   check_deps      — external dependencies (for example, nmap for RustScan)
+#   interactive_input — static CLI flags the adapter inserts into argv
+#
+# NOTE (PlatformDiscovery naming): ProjectDiscovery tools use
+# "_<os>_<arch>"; gitleaks uses "x64" instead of "amd64"; ffuf/rustscan
+# publish both tar.gz and zip. The adapters (cyberfw/tools/*.py) already hardcode their
+# output flags (-silent -jsonl / -json), so interactive_input is empty here.
+
+subfinder:
+  repo: projectdiscovery/subfinder
+  asset_patterns:
+    - "subfinder_*_linux_amd64.zip"
+    - "subfinder_*_linux_arm64.zip"
+    - "subfinder_*_darwin_amd64.zip"
+    - "subfinder_*_darwin_arm64.zip"
+    - "subfinder_*_windows_amd64.zip"
+  archive: zip
+  binary: subfinder
+  needs_checksum: true
+  interactive_input: {}
+
+naabu:
+  repo: projectdiscovery/naabu
+  asset_patterns:
+    - "naabu_*_linux_amd64.zip"
+    - "naabu_*_linux_arm64.zip"
+    - "naabu_*_darwin_amd64.zip"
+    - "naabu_*_darwin_arm64.zip"
+    - "naabu_*_windows_amd64.zip"
+  archive: zip
+  binary: naabu
+  needs_checksum: true
+  interactive_input: {}
+
+httpx:
+  repo: projectdiscovery/httpx
+  asset_patterns:
+    - "httpx_*_linux_amd64.zip"
+    - "httpx_*_linux_arm64.zip"
+    - "httpx_*_darwin_amd64.zip"
+    - "httpx_*_darwin_arm64.zip"
+    - "httpx_*_windows_amd64.zip"
+  archive: zip
+  binary: httpx
+  needs_checksum: true
+  interactive_input: {}
+
+nuclei:
+  repo: projectdiscovery/nuclei
+  asset_patterns:
+    - "nuclei_*_linux_amd64.zip"
+    - "nuclei_*_linux_arm64.zip"
+    - "nuclei_*_darwin_amd64.zip"
+    - "nuclei_*_darwin_arm64.zip"
+    - "nuclei_*_windows_amd64.zip"
+  archive: zip
+  binary: nuclei
+  needs_checksum: true
+  interactive_input: {}
+
+ffuf:
+  repo: ffuf/ffuf
+  asset_patterns:
+    - "ffuf_*_linux_amd64.zip"
+    - "ffuf_*_linux_amd64.tar.gz"
+    - "ffuf_*_linux_arm64.zip"
+    - "ffuf_*_darwin_amd64.zip"
+    - "ffuf_*_darwin_amd64.tar.gz"
+    - "ffuf_*_windows_amd64.zip"
+  archive: auto
+  binary: ffuf
+  needs_checksum: true
+  interactive_input: {}
+
+rustscan:
+  repo: RustScan/RustScan
+  # RustScan publishes zip containers with binaries for different OSes/architectures.
+  asset_patterns:
+    - "*x86_64*linux*rustscan*.zip"
+    - "*aarch64*linux*rustscan*.zip"
+    - "*x86_64*macos*rustscan*.zip"
+    - "*aarch64*macos*rustscan*.zip"
+    - "*x86_64*windows*rustscan*.zip"
+    - "*aarch64*windows*rustscan*.zip"
+  archive: auto
+  binary: rustscan
+  needs_checksum: false
+  # RustScan itself only discovers open ports; Nmap does service/version
+  # detection and is not run automatically. Missing nmap only produces a
+  # warning with install instructions (graceful degradation), never a hard
+  # failure — see PipelineEngine.build_tool.
+  check_deps: ["nmap"]
+  interactive_input: {}
+
+gitleaks:
+  repo: gitleaks/gitleaks
+  # NOTE: gitleaks calls amd64 "x64" (not "amd64"), so
+  # the platform mask *linux*amd64* does not match — explicit x64 masks are needed.
+  asset_patterns:
+    - "gitleaks_*_linux_x64.zip"
+    - "gitleaks_*_linux_x64.tar.gz"
+    - "gitleaks_*_linux_arm64.zip"
+    - "gitleaks_*_darwin_x64.zip"
+    - "gitleaks_*_darwin_x64.tar.gz"
+    - "gitleaks_*_windows_x64.zip"
+  archive: auto
+  binary: gitleaks
+  needs_checksum: true
+  interactive_input: {}
+
+gowitness:
+  repo: sensepost/gowitness
+  # sensepost/gowitness publishes raw binaries (not archives).
+  asset_patterns:
+    - "gowitness-*-linux-amd64"
+    - "gowitness-*-darwin-amd64"
+    - "gowitness-*-windows-amd64.exe"
+  archive: raw
+  binary: gowitness
+  needs_checksum: false
+  interactive_input: {}

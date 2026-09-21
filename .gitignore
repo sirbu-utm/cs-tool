@@ -1,0 +1,41 @@
+# Runtime environment and cache
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# IDE / local editor state
+.idea/
+.vscode/
+
+# Build and packaging artifacts
+build/
+dist/
+*.egg-info/
+
+# Generated artifacts
+tools_bin/
+!tools_bin/.gitkeep
+reports/
+!reports/.gitkeep
+logs/
+!logs/.gitkeep
+screenshots/
+nuclei-templates/
+
+# Sensitive data
+.env
+config.local.yaml
+
+# Local handoff / scratch files
+PROGRESS.md
+test_script
+
+# System files
+.DS_Store
+Thumbs.db
