@@ -1,0 +1,20 @@
+# ports-to-vuln — an active variant of recon-to-vuln: instead of passive subdomain
+# discovery, the target's ports are scanned first (naabu), the found host:port
+# pairs are probed by httpx, and nuclei runs on the live HTTP services.
+#
+#   cyberfw pipeline ports-to-vuln --target example.com
+#
+# Format (see cyberfw/pipelines/loader.py):
+#   tool         — a name from registry.yaml
+#   stage        — the stage name (file reports/<session>/<stage>.jsonl)
+#   input_from   — the stage whose records the node gets (the previous one by default)
+#   max_records  — trim the stage output (0 = no limit)
+description: Active port scan, HTTP probe of the open ports, then nuclei on the live services
+nodes:
+  - tool: naabu
+    stage: ports
+  - tool: httpx
+    stage: live_http
+  - tool: nuclei
+    stage: vulns
+    input_from: live_http
