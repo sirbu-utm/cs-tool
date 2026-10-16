@@ -1,6 +1,9 @@
 # ports-to-vuln — an active variant of recon-to-vuln: instead of passive subdomain
 # discovery, the target's ports are scanned first (naabu), the found host:port
-# pairs are probed by httpx, and nuclei runs on the live HTTP services.
+# pairs are probed by httpx, and nuclei runs on the live HTTP services. In parallel,
+# nmap detects services and versions on the same open ports (nmap -sV).
+# nmap is a local tool: install it yourself (apt/brew/winget); without it
+# the services stage is marked unavailable (or skip it by removing it from the file).
 #
 #   cyberfw pipeline ports-to-vuln --target example.com
 #
@@ -13,8 +16,12 @@ description: Active port scan, HTTP probe of the open ports, then nuclei on the 
 nodes:
   - tool: naabu
     stage: ports
+  - tool: nmap
+    stage: services
+    input_from: ports
   - tool: httpx
     stage: live_http
+    input_from: ports
   - tool: nuclei
     stage: vulns
     input_from: live_http
