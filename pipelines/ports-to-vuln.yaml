@@ -12,6 +12,8 @@
 #   stage        — the stage name (file reports/<session>/<stage>.jsonl)
 #   input_from   — the stage whose records the node gets (the previous one by default)
 #   max_records  — trim the stage output (0 = no limit)
+#   severity/tags/rate_limit — optional scan options of this stage (they override
+#                  the shared --severity/--tags/--rate-limit; empty — the shared value)
 description: Active port scan, HTTP probe of the open ports, then nuclei on the live services
 nodes:
   - tool: naabu
