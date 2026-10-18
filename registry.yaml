@@ -10,16 +10,15 @@
 #                     the platform ones first (they are tried first).
 #   archive         — zip | tar | auto (auto = by the file extension)
 #   binary          — the executable's name inside the archive (guessed otherwise)
-#   version         — a release tag ("v2.6.6") or latest (the default). A pin gives
-#                     a reproducible install: `init` downloads nothing if
-#                     that version is already installed, and reports "up to date".
-#   needs_checksum  — check the downloaded archive against the release's checksums.txt (when present);
-#                     if the release has no checksum for the asset, the install
-#                     goes through with a "not verified" warning.
-#   sha256          — {asset name: hex digest} for releases without checksums.txt
-#                     (makes sense only together with version). A mismatch is an error.
+#   version         — a release tag ("v2.6.6") or latest (the default). It is
+#                     a constraint for `cyberfw lock`; which version is really
+#                     installed is recorded in tools.lock.
 #   check_deps      — external dependencies (for example, nmap for RustScan)
 #   interactive_input — static CLI flags the adapter inserts into argv
+#
+# Integrity: the exact release and the asset SHA-256 for each platform are kept
+# in tools.lock next to this file (`cyberfw lock`); `cyberfw init` installs exactly
+# those and refuses an archive with another hash.
 #
 # NOTE (PlatformDiscovery naming): ProjectDiscovery tools use
 # "_<os>_<arch>"; gitleaks uses "x64" instead of "amd64"; ffuf/rustscan
@@ -36,7 +35,6 @@ subfinder:
     - "subfinder_*_windows_amd64.zip"
   archive: zip
   binary: subfinder
-  needs_checksum: true
   interactive_input: {}
 
 naabu:
@@ -49,7 +47,6 @@ naabu:
     - "naabu_*_windows_amd64.zip"
   archive: zip
   binary: naabu
-  needs_checksum: true
   interactive_input: {}
 
 httpx:
@@ -62,7 +59,6 @@ httpx:
     - "httpx_*_windows_amd64.zip"
   archive: zip
   binary: httpx
-  needs_checksum: true
   interactive_input: {}
 
 nuclei:
@@ -75,7 +71,6 @@ nuclei:
     - "nuclei_*_windows_amd64.zip"
   archive: zip
   binary: nuclei
-  needs_checksum: true
   interactive_input: {}
 
 ffuf:
@@ -89,7 +84,6 @@ ffuf:
     - "ffuf_*_windows_amd64.zip"
   archive: auto
   binary: ffuf
-  needs_checksum: true
   interactive_input: {}
 
 rustscan:
@@ -104,7 +98,6 @@ rustscan:
     - "*aarch64*windows*rustscan*.zip"
   archive: auto
   binary: rustscan
-  needs_checksum: false
   # RustScan itself only discovers open ports; Nmap does service/version
   # detection and is not run automatically. Missing nmap only produces a
   # warning with install instructions (graceful degradation), never a hard
@@ -125,7 +118,6 @@ gitleaks:
     - "gitleaks_*_windows_x64.zip"
   archive: auto
   binary: gitleaks
-  needs_checksum: true
   interactive_input: {}
 
 gowitness:
@@ -144,7 +136,6 @@ gowitness:
     - "gowitness-*-windows-arm64.exe"
   archive: raw
   binary: gowitness
-  needs_checksum: false
   interactive_input: {}
 nmap:
   # A local tool: nmap is installed by the user (apt/brew/winget), not
