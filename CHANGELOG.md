@@ -6,6 +6,24 @@ the section gets a number and a date, and a GitHub release publishes it to PyPI.
 
 ## [Unreleased]
 
+## [2.0.1] — 2026-11-06
+
+### Added
+- A "Plugins" section in the guide: how to use a plugin, what you trust doing
+  so, how to write a manifest plugin and a code plugin, the contract and its
+  version. The tests install the packages from this section and run them, so
+  the examples work.
+
+### Fixed
+- The hint for a disabled code package now includes `--allow-code` right away:
+  without that flag `cyberfw plugins enable` does not enable such a package.
+- A scan with output to `NUL` on Windows (`cyberfw pipeline … > NUL`) asked a
+  question about saving the report that no one could see: `isatty()` treats
+  `NUL` as a terminal. From a terminal this looked like a hang, and without a
+  console it ended with `Aborted`, code 1 and a lost report. The same happened
+  on any OS with `< /dev/null`. Now no questions are asked on the null device,
+  and the default value is used.
+
 ## [2.0.0] — 2026-11-02
 
 ### Changed
