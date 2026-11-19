@@ -6,6 +6,19 @@ the section gets a number and a date, and a GitHub release publishes it to PyPI.
 
 ## [Unreleased]
 
+## [2.0.3] — 2026-11-19
+
+### Fixed
+- `cyberfw schedule` on Windows broke the task if the path to the workspace, to
+  `cyberfw` or to the log contained `&` or parentheses (for example
+  `C:\R&D\cs-tool`): `cmd /c` cut the command at `&`, the task failed, and the log
+  was not written. Now `set` and the paths are quoted by `cmd` rules.
+- `cyberfw schedule --at` was not checked on Windows: `--at 25:99` or `--at 9:00`
+  went straight into `schtasks /ST`. Now the time is checked the same way as for
+  cron, and an invalid value gives code 2.
+- In a crontab line a `%` in a path (workspace, log, wordlist) was not escaped,
+  and cron turns `%` into a newline and cuts the command. Now it is written as `\%`.
+
 ## [2.0.2] — 2026-11-19
 
 ### Changed
