@@ -6,6 +6,40 @@ the section gets a number and a date, and a GitHub release publishes it to PyPI.
 
 ## [Unreleased]
 
+## [2.0.2] — 2026-11-19
+
+### Changed
+- A `config.local.yaml` that does not parse as YAML, is not a set of
+  `key: value` pairs or contains an unknown key is now an error: the command
+  names the file and the key (with a hint if it looks like a typo) and exits
+  with code 2. Before, such a file was silently dropped entirely, and the scan
+  ran without `exclude` and limits.
+- A mute in `triage.yaml` whose `expires` is not a `YYYY-MM-DD` date is a file
+  error. Before, such a mute never expired.
+
+### Fixed
+- A new subdomain takeover finding did not get into the comparison with the
+  previous run, and `--alert` stayed silent about it: the check leaves no
+  records when it finds nothing, and the comparison assumed it had not run
+  before. Now `report.json` lists in `checks` the checks that ran (without an
+  unavailable DNS).
+- If the report could not be written, `cyberfw pipeline` exits with code 1, not
+  0: a scheduled scan with `--alert` no longer looks like "nothing new".
+- A rejected VirusTotal key or an exhausted quota stops the requests at once
+  and says why; what was found before stays. Before, each of the 20 requests
+  waited 15 seconds and failed silently.
+- `cyberfw run gowitness` without `--save` put the screenshots into the current
+  directory, and the saved report did not have them. Now they wait in a
+  temporary directory and move into the session if the report is saved, and
+  are deleted otherwise.
+- `cyberfw run <tool> -t X -l hosts.txt` scanned only the list and silently
+  skipped `X`. Now both the target and the list are scanned, and the header
+  mentions both.
+- A YAML pipeline warned "ignoring include_gowitness" though the user had not
+  set it: the automatic gowitness choice applies only to the built-in pipeline.
+- ffuf got a wordlist with a literal `~` (`~/lists/w.txt`) and did not find the
+  file, though the pre-run check passed.
+
 ## [2.0.1] — 2026-11-06
 
 ### Added
