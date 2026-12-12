@@ -1,4 +1,4 @@
-"""The README's "Plugins" section runs: its packages are installed and used, so its examples cannot go stale."""
+"""The "Plugins" section of docs/guide.md runs: its packages are installed and used, so its examples cannot go stale."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from cyberfw.tools.manifest import OWN_PLACEHOLDER, FindingSpec, Manifest, Recor
 from . import test_cli as base
 from ._dists import install
 
-README = Path(__file__).resolve().parents[2] / "README.md"
+README = Path(__file__).resolve().parents[2] / "docs" / "guide.md"
 USING = "### Using a plugin"
 TRUST = "### What you trust when you enable a plugin"
 MANIFEST = "### Writing a manifest plugin"
@@ -47,7 +47,7 @@ def _section(heading: str) -> str:
                 continue
         if found:
             lines.append(line)
-    assert found, f"the README has no {heading!r}"
+    assert found, f"docs/guide.md has no {heading!r}"
     return "\n".join(lines) + "\n"
 
 
