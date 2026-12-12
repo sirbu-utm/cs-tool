@@ -1,7 +1,7 @@
 # CS-TOOL
 
 [![PyPI](https://img.shields.io/pypi/v/cyberfw)](https://pypi.org/project/cyberfw/)
-[![Python](https://img.shields.io/pypi/pyversions/cyberfw)](https://pypi.org/project/cyberfw/)
+[![Python](https://img.shields.io/python/required-version-toml?tomlFilePath=https%3A%2F%2Fraw.githubusercontent.com%2Fsirbu-utm%2Fcs-tool%2Fmain%2Fpyproject.toml&label=python)](https://github.com/sirbu-utm/cs-tool/blob/main/pyproject.toml)
 [![CI](https://github.com/sirbu-utm/cs-tool/actions/workflows/ci.yml/badge.svg)](https://github.com/sirbu-utm/cs-tool/actions/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/sirbu-utm/cs-tool)](https://github.com/sirbu-utm/cs-tool/blob/main/LICENSE)
 
