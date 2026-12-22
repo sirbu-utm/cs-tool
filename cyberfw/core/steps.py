@@ -1,4 +1,4 @@
-"""The checks after a scan — TLS, mail, takeover, threat intel, VirusTotal — without printing.
+"""The checks after a scan — TLS, surface, mail, takeover, threat intel, VirusTotal — without printing.
 
 Each step adds its records to the run's result and reports through the
 observer: ``start``, then any notes, then ``done`` — sent even when the step
@@ -32,12 +32,15 @@ from cyberfw.core.events import (
 from cyberfw.pipeline.engine import PipelineResult
 from cyberfw.pipeline.schemas import validate_record
 from cyberfw.posture import mail as mailcheck
+from cyberfw.posture import surface as surfacecheck
 from cyberfw.posture import takeover as takeovercheck
 from cyberfw.posture import tls as tlscheck
 from cyberfw.tools.targets import in_scope
 
 #: The most subdomains the takeover check looks at in one run.
 _TAKEOVER_LIMIT = 300
+#: How many of the hosts the surface check found its note names.
+_SURFACE_NAMED = 5
 _SEVERITY_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 
 
@@ -67,6 +70,28 @@ def check_tls(result: PipelineResult, observer: RunObserver) -> None:
         summary = TlsSummary(certificates=len(certs), expired=expired, soon=soon, untrusted=untrusted)
     finally:
         observer.on_step(StepEvent("done", "tls", summary=summary))
+
+
+def check_surface(result: PipelineResult, seed: str, observer: RunObserver) -> None:
+    """Add the seed's hosts that what httpx collected mentions and no stage found (no network).
+
+    Too quick to be a step of its own: a note says what it added."""
+    probes = [node for node in result.nodes if node.node.tool == "httpx"]
+    try:
+        found = surfacecheck.hosts(result.records, seed)
+    except Exception as exc:  # noqa: BLE001 - a posture check must never fail the scan
+        observer.on_note(Note("warn", f"Surface check failed: {exc}"))
+        return
+    if probes and all(node.ok for node in probes):
+        result.checks.append(surfacecheck.TOOL)
+    if not found:
+        return
+    result.records.extend(found)
+    names = ", ".join(host.host for host in found[:_SURFACE_NAMED])
+    more = f" and {len(found) - _SURFACE_NAMED} more" if len(found) > _SURFACE_NAMED else ""
+    observer.on_note(Note(
+        "info", f"Surface: {len(found)} more host(s) named by certificates and pages, not scanned — {names}{more}"
+    ))
 
 
 def check_mail(result: PipelineResult, seed: str, observer: RunObserver) -> None:
@@ -172,10 +197,11 @@ def post_scan(
     vt_limit: int,
     observer: RunObserver,
 ) -> None:
-    """The checks after the scan, in order: TLS always, the others when asked for
+    """The checks after the scan, in order: TLS and surface always, the others when asked for
     (VirusTotal only with a key). Each adds its records to ``result``; those that
     reach out to a host or a third party keep ``settings.exclude`` out of scope."""
     check_tls(result, observer)
+    check_surface(result, seed, observer)  # before the checks that look at every known host
     if mail:
         check_mail(result, seed, observer)
     if takeover:

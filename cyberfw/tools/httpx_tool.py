@@ -16,7 +16,11 @@ class HttpxTool(BaseTool):
         # -tls-grab adds each HTTPS host's certificate (expiry, issuer, SANs,
         # expired/self-signed/mismatched) to the same probe — no second
         # connection — which cyberfw.posture.tls turns into certificate health.
-        cmd: list[str] = [str(self.binary), "-silent", "-json", "-tls-grab", *self.static_flags()]
+        # -extract-fqdn lists the hostnames the page and its CSP mention, from
+        # the same response too (see cyberfw.posture.surface).
+        cmd: list[str] = [
+            str(self.binary), "-silent", "-json", "-tls-grab", "-extract-fqdn", *self.static_flags()
+        ]
         cmd += self.rate_args(ctx)  # httpx: -rate-limit
         if ctx.target:
             cmd += ["-u", ctx.target]

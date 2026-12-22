@@ -1283,10 +1283,10 @@ def _render_record(index: int, record: ToolRecord) -> str:
 def _format_detail(as_dict: dict[str, object]) -> str:
     """Flatten a record dict into a short, readable substring (first field wins)."""
     # intel: on the finding cards; tls: in the certificate table; muted: its own block.
-    skip = {"tool", "line_number", "raw", "target", "kind", "stage", "intel", "tls", "muted"}
+    skip = {"tool", "line_number", "raw", "target", "kind", "stage", "intel", "tls", "muted", "curl_command", "csp"}
     seen: list[str] = []
     for key, value in as_dict.items():
-        if key in skip or value in ("", None):
+        if key in skip or value in ("", None, []):
             continue
         seen.append(f"{key}={value if not isinstance(value, list) else ','.join(map(str, value))}")
     return " ".join(seen)

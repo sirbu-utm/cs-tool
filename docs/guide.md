@@ -653,12 +653,13 @@ answer "yes" to the save question (or pass `--save`).
 
 When the stages have run, `pipeline` adds to the result what the tools do not
 report themselves. None of the checks contacts the target again; each one
-except TLS can be turned off with a flag, and an unavailable source is simply
+except TLS and surface can be turned off with a flag, and an unavailable source is simply
 skipped with a warning — the scan does not fail because of it.
 
 | Check | What it gives | Data source | Turn off |
 |---|---|---|---|
 | **TLS certificates** | expired (high); expires in ≤ 7 days (medium) or ≤ 30 days (low); untrusted or self-signed; issued for another name; the server negotiates at most TLS 1.1 or older | what httpx already got in the handshake (`-tls-grab`), no new connections | — |
+| **Surface** | hosts under the seed that the scanned ones give away and no stage found: names in certificates, in the Content-Security-Policy, in the page, in redirects and CNAMEs. Recorded as hosts (`tool: surface`), **not scanned** | what httpx already got in the same response (`-tls-grab`, `-extract-fqdn`), no new connections | — |
 | **Mail spoofing** | a verdict for the seed domain — `protected` / `partial` / `spoofable` — from SPF and DMARC (including `pct`, `sp`, `+all` and DMARC inherited from the parent domain) | DNS-over-HTTPS (Cloudflare, then Google): the resolver sees only the domain name | `--no-mail` |
 | **Subdomain takeover** | a subdomain with a "dangling" CNAME to a third-party service (GitHub Pages, Heroku, S3, Azure…) whose resource no longer exists — it can be taken over (high) | DoH for the CNAME + one GET to the service's own edge (github/heroku/…), **not to your origin**, only for hosts whose CNAME matched | `--no-takeover` |
 | **CVE danger** | for nuclei findings with a CVE: exploited in real attacks (CISA KEV), probability of an attack within 30 days (EPSS), a public exploit and a Metasploit module (Exploit-DB) → priority `fix now` / `fix soon` | the KEV and Exploit-DB catalogs are downloaded whole once a day into `cache_dir`; only CVE numbers go to EPSS | `--no-intel` |

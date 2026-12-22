@@ -136,7 +136,7 @@ class PipelineResult:
     #: Wall-clock bounds of :meth:`PipelineEngine.run` (UTC); ``None`` until it ran.
     started_at: datetime | None = None
     finished_at: datetime | None = None
-    #: The checks after the scan that ran to the end (``takeover``): they leave no record
+    #: The checks after the scan that ran to the end (``surface``, ``takeover``): they leave no record
     #: when they find nothing, so the comparison needs to be told they ran.
     checks: list[str] = field(default_factory=list)
 
@@ -462,6 +462,7 @@ class PipelineEngine:
             if self.context is not None:
                 self.context.close_stage(node.stage_id)
 
+        records = self._distinct_ports(records)
         if node.max_records:
             records = records[: node.max_records]
         return NodeResult(node=node, ok=True, count=len(records)), records
@@ -520,7 +521,8 @@ class PipelineEngine:
     async def _fan_out(
         self, adapter: BaseTool, ctx: ToolContext, node: Node, *, parse: bool = True
     ) -> list[ToolRecord]:
-        targets = ctx.inputs or ([ctx.target] if ctx.target else [])
+        # A port scanner may print a port twice: one process per distinct target.
+        targets = self._uniq(ctx.inputs) or ([ctx.target] if ctx.target else [])
         semaphore = self._proc_semaphore()
         failures: list[tuple[str, ExecutionError]] = []
         finished = 0
@@ -600,6 +602,20 @@ class PipelineEngine:
             path = Path(tempfile.gettempdir()) / f"cyberfw-{os.getpid()}-{name}.input"
         path.write_text("\n".join(self._uniq(inputs)) + "\n", encoding="utf-8")
         return path
+
+    @staticmethod
+    def _distinct_ports(records: list[ToolRecord]) -> list[ToolRecord]:
+        """``records`` with each open port once: naabu can print one it confirmed twice."""
+        seen: set[tuple[str, str]] = set()
+        out: list[ToolRecord] = []
+        for record in records:
+            if record.kind == "port":
+                key = (record.target, str(getattr(record, "protocol", "")))
+                if key in seen:
+                    continue
+                seen.add(key)
+            out.append(record)
+        return out
 
     @staticmethod
     def _uniq(items: list[str]) -> list[str]:

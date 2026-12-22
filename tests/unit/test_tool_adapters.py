@@ -55,6 +55,11 @@ def test_httpx_grabs_the_tls_certificate_on_the_same_probe() -> None:
     assert "-tls-grab" in command
 
 
+def test_httpx_lists_the_hostnames_a_page_mentions() -> None:
+    command = _adapter("httpx").build_cmd(ToolContext(target="https://example.com"))  # type: ignore[attr-defined]
+    assert "-extract-fqdn" in command
+
+
 def test_subfinder_reduces_url_seed_to_bare_domain() -> None:
     command = _adapter("subfinder").build_cmd(  # type: ignore[attr-defined]
         ToolContext(target="https://ltnvg.buiucanidets.md/")
@@ -229,6 +234,30 @@ class TestNmapAdapter:
         assert ssh.target == "example.com:22" and ssh.kind == "service"
         assert ssh.service == "ssh" and ssh.product == "OpenSSH" and ssh.version == "8.9p1"
         assert records[1].target == "example.com:80" and records[1].service == "http"
+
+    def test_keeps_the_cpe_and_the_rest_of_what_nmap_recognised(self) -> None:
+        xml = (
+            '<nmaprun><host><address addr="192.0.2.1" addrtype="ipv4"/><ports>'
+            '<port protocol="tcp" portid="22"><state state="open"/><service name="ssh" product="OpenSSH" '
+            'version="8.9p1" extrainfo="Ubuntu Linux; protocol 2.0" ostype="Linux" tunnel="ssl">'
+            '<cpe>cpe:/a:openbsd:openssh:8.9p1</cpe><cpe>cpe:/o:linux:linux_kernel</cpe></service></port>'
+            '</ports></host></nmaprun>'
+        )
+        (ssh,) = self._nmap().parse_output(xml)  # type: ignore[attr-defined]
+
+        assert ssh.cpe == ["cpe:/a:openbsd:openssh:8.9p1", "cpe:/o:linux:linux_kernel"]
+        assert (ssh.ip, ssh.protocol, ssh.ostype, ssh.tunnel) == ("192.0.2.1", "tcp", "Linux", "ssl")
+        assert ssh.service_detail == "ssh OpenSSH 8.9p1 (Ubuntu Linux; protocol 2.0)"
+
+    def test_a_closed_port_is_not_a_service(self) -> None:
+        """nmap names a closed port's service from its table of port numbers."""
+        xml = (
+            '<nmaprun><host><address addr="192.0.2.1"/><ports>'
+            '<port protocol="tcp" portid="22"><state state="closed"/><service name="ssh" method="table"/></port>'
+            '<port protocol="tcp" portid="80"><state state="open"/><service name="http"/></port>'
+            '</ports></host></nmaprun>'
+        )
+        assert [r.port for r in self._nmap().parse_output(xml)] == [80]  # type: ignore[attr-defined]
 
     def test_malformed_or_empty_xml_yields_no_records(self) -> None:
         assert self._nmap().parse_output("not xml <<<") == []  # type: ignore[attr-defined]

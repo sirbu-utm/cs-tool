@@ -74,15 +74,23 @@ class NmapTool(BaseTool):
         index = 0
         for host_el in root.findall("host"):
             host = self._host_name(host_el)
+            address_el = host_el.find("address")
+            address = address_el.get("addr", "") if address_el is not None else ""
             for port_el in host_el.findall("./ports/port"):
                 service_el = port_el.find("service")
-                if service_el is None:
+                state_el = port_el.find("state")
+                # nmap names a closed port's service too, from its table of port numbers.
+                closed = state_el is not None and not state_el.get("state", "").startswith("open")
+                if service_el is None or closed:
                     continue
                 portid = port_el.get("portid", "")
                 service = service_el.get("name", "")
                 product = service_el.get("product", "")
                 version = service_el.get("version", "")
-                detail = " ".join(part for part in (service, product, version) if part)
+                extrainfo = service_el.get("extrainfo", "")
+                detail = " ".join(
+                    part for part in (service, product, version, f"({extrainfo})" if extrainfo else "") if part
+                )
                 index += 1
                 records.append(
                     NmapResult(
@@ -93,6 +101,12 @@ class NmapTool(BaseTool):
                         service=service,
                         product=product,
                         version=version,
+                        protocol=port_el.get("protocol", "tcp"),
+                        ip=address,
+                        extrainfo=extrainfo,
+                        ostype=service_el.get("ostype", ""),
+                        tunnel=service_el.get("tunnel", ""),
+                        cpe=[cpe.text for cpe in service_el.findall("cpe") if cpe.text],
                         service_detail=detail,
                         target=f"{host}:{portid}",
                         kind="service",

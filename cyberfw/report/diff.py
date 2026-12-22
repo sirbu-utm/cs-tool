@@ -151,6 +151,7 @@ class _Item:
     severity: str = ""
     state: Any = None  # compared for "changed"
     tracked: bool = True  # whether appearing / disappearing means anything
+    may_vanish: bool = False  # seen in passing (a page linked to it): not seeing it again means nothing
 
 
 def _mapping(value: object) -> dict[str, Any]:
@@ -189,7 +190,7 @@ def _items(record: dict[str, Any]) -> list[tuple[tuple[str, str], _Item]]:
     target = str(record.get("target") or "")
     if kind == "host":
         host = str(record.get("host") or target).lower().rstrip(".")
-        return [(("subdomain", host), _Item("subdomain", tool, host))] if host else []
+        return [(("subdomain", host), _Item("subdomain", tool, host, may_vanish=tool == "surface"))] if host else []
     if kind == "http":
         url = str(record.get("url") or target)
         status = record.get("status_code")
@@ -369,7 +370,7 @@ def compare(old: dict[str, Any], new: dict[str, Any]) -> RunDiff:
         changes.append(_presence(item, "added"))
     for key in sorted(before.keys() - after.keys()):
         item = before[key]
-        if not item.tracked:
+        if not item.tracked or item.may_vanish:
             continue
         if item.tool not in covered_after:
             unseen.setdefault(item.tool, set()).add("this run")

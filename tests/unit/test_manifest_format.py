@@ -26,7 +26,7 @@ record: {kind: host, target: host}
     "httpx": """
 contract: 1
 install: {repo: projectdiscovery/httpx, asset_patterns: ["httpx_*_linux_amd64.zip"]}
-command: ["-silent", "-json", "-tls-grab"]
+command: ["-silent", "-json", "-tls-grab", "-extract-fqdn"]
 target: ["-u", "{target}"]
 list: ["-l", "{input_file}"]
 rate: ["-rate-limit", "{rate}"]

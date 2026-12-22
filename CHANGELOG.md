@@ -6,6 +6,24 @@ the section gets a number and a date, and a GitHub release publishes it to PyPI.
 
 ## [Unreleased]
 
+### Added
+- Surface check: hosts under the seed that the scanned ones give away — names in their
+  certificates, the Content-Security-Policy, links in the page, redirects, CNAMEs —
+  and that no stage found are added to the result as `host` records (`tool: surface`,
+  with `source` and `seen_on`). They are not scanned. It reads what httpx already
+  collected (now with `-extract-fqdn`), with no new requests to the target.
+- Records keep more of what the tools print: httpx — IP, A/AAAA, CNAME, CDN/WAF,
+  redirect location, content type; nuclei — extracted results, matcher name, protocol,
+  IP, the curl command; nmap — CPE, extra info, OS type, TLS tunnel, IP; ffuf — the word,
+  words/lines, content type; gitleaks — line, author, date, fingerprint.
+
+### Fixed
+- A pipeline that starts with naabu saw nothing behind the ports of an IP target:
+  naabu prints `ip` without `host` there, so the next stages got `:443` instead of
+  `192.0.2.1:443`, found nothing, and the run still ended as a success.
+- nmap reported a closed port as a running service, named from its port table.
+- A port naabu printed twice was scanned twice by nmap and counted twice.
+
 ## [2.0.3] — 2026-11-19
 
 ### Fixed

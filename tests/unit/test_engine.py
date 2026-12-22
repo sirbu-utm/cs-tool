@@ -901,6 +901,27 @@ class TestStageEvents:
         assert [(e.done, e.total) for e in events if e.kind == "progress"] == [(1, 3), (2, 3), (3, 3)]
         assert (events[0].done, events[0].total) == (0, 3), "start announces how many targets there are"
 
+    async def test_a_port_printed_twice_is_scanned_and_counted_once(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        engine, events = _engine_with(
+            tmp_path, lambda e: _PerTargetTool(e.tool_manager.spec("subfinder"), tmp_path / "stub_probe.py")
+        )
+        scanned: list[str] = []
+
+        async def fake_run_stage(command, **kwargs):
+            scanned.append(command[0])
+            return [ToolRecord(tool="subfinder", target=command[0], kind="port")] * 2
+
+        monkeypatch.setattr("cyberfw.pipeline.engine.run_stage", fake_run_stage)
+        result, records = await engine.run_single(
+            Node(tool="subfinder", stage="services"), ToolContext(inputs=["h:22", "h:80", "h:22"])
+        )
+
+        assert sorted(scanned) == ["h:22", "h:80"]
+        assert events[0].total == 2
+        assert result.count == 2 and [r.target for r in records] == ["h:22", "h:80"]
+
     async def test_progress_counts_failed_targets_too(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """A host that errors out is still a finished unit of work — the bar must reach total."""
         engine, events = _engine_with(

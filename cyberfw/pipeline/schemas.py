@@ -9,10 +9,12 @@ skipped by the executor without aborting the stage).
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
-from typing import Any, cast
+from typing import Annotated, Any, cast
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, BeforeValidator, ConfigDict, Field
 
 from cyberfw.exceptions import ParseError
 
@@ -26,6 +28,7 @@ __all__ = [
     "GitleaksResult",
     "GowitnessResult",
     "RustscanResult",
+    "SurfaceHost",
     "VirusTotalResult",
     "CveIntel",
     "Finding",
@@ -35,6 +38,22 @@ __all__ = [
     "as_mapping",
     "validate_record",
 ]
+
+
+def _text(value: Any) -> str:
+    return str(value) if isinstance(value, (str, int, float)) and not isinstance(value, bool) else ""
+
+
+def _texts(value: Any) -> list[str]:
+    items = value if isinstance(value, (list, tuple)) else [value]
+    return [text for text in map(_text, items) if text]
+
+
+#: Fields a tool prints beside the ones a record stands on. They are read leniently:
+#: an unexpected shape there costs that field, never the record.
+ExtraText = Annotated[str, BeforeValidator(_text)]
+ExtraTexts = Annotated[list[str], BeforeValidator(_texts)]
+ExtraMapping = Annotated[dict[str, Any], BeforeValidator(lambda value: value if isinstance(value, dict) else {})]
 
 
 class ToolRecord(BaseModel):
@@ -97,9 +116,13 @@ class SubfinderResult(ToolRecord):
 
 # -- Naabu ---------------------------------------------------------------------
 class NaabuResult(ToolRecord):
-    """Fast port scan: ``{"host", "port", "protocol", "tls"}``."""
+    """Fast port scan: ``{"host", "ip", "port", "protocol", "tls"}``.
+
+    Given an IP address naabu prints ``ip`` and no ``host``; the address is the host then.
+    """
 
     host: str = ""
+    ip: ExtraText = ""
     port: int = 0
     protocol: str = "tcp"
     tls: bool = False
@@ -107,7 +130,8 @@ class NaabuResult(ToolRecord):
     @classmethod
     def from_json(cls, tool: str, text: str, lineno: int) -> NaabuResult:
         rec = cast("NaabuResult", super().from_json(tool, text, lineno))
-        rec.target = f"{rec.host}:{rec.port}"
+        rec.host = rec.host or rec.ip
+        rec.target = f"[{rec.host}]:{rec.port}" if ":" in rec.host else f"{rec.host}:{rec.port}"
         rec.kind = "port"
         return rec
 
@@ -121,6 +145,10 @@ class HttpxResult(ToolRecord):
     ``self_signed`` / ``mismatched`` flags when true). It stays a raw mapping —
     read leniently by :mod:`cyberfw.posture.tls` — so an unexpected shape there
     can never cost the whole live-host record.
+
+    ``ip`` / ``a`` / ``aaaa`` / ``cname`` are what the name resolved to, ``cdn_name`` the
+    CDN or WAF in front of it, ``body_fqdn`` and ``csp`` the hostnames the page and its
+    Content-Security-Policy mention (``-extract-fqdn``) — see :mod:`cyberfw.posture.surface`.
     """
 
     url: str = ""
@@ -129,6 +157,16 @@ class HttpxResult(ToolRecord):
     tech: list[str] = Field(default_factory=list)
     webserver: str = ""
     content_length: int = 0
+    content_type: ExtraText = ""
+    location: ExtraText = ""
+    ip: ExtraText = Field(default="", validation_alias=AliasChoices("host_ip", "ip"))
+    a: ExtraTexts = Field(default_factory=list)
+    aaaa: ExtraTexts = Field(default_factory=list)
+    cname: ExtraTexts = Field(default_factory=list)
+    cdn_name: ExtraText = ""
+    cdn_type: ExtraText = ""
+    body_fqdn: ExtraTexts = Field(default_factory=list)
+    csp: ExtraMapping = Field(default_factory=dict)
     tls: dict[str, Any] | None = None
 
     @classmethod
@@ -141,20 +179,40 @@ class HttpxResult(ToolRecord):
 
 # -- Ffuf ----------------------------------------------------------------------
 class FfufResult(ToolRecord):
-    """Web fuzzing: ``{"input1", "status", "length", "url", "redirectlocation"}``."""
+    """Web fuzzing: ``{"input", "status", "length", "url", "redirectlocation", ...}``.
+
+    ffuf prints the word it tried as ``{"input": {"FUZZ": "<base64>"}}``; ``word`` is
+    that word decoded.
+    """
 
     input1: str = ""
     status: int = 0
     length: int = 0
     url: str = ""
     redirectlocation: str = ""
+    word: ExtraText = ""
+    words: int = 0
+    lines: int = 0
+    content_type: ExtraText = Field(default="", validation_alias=AliasChoices("content-type", "content_type"))
 
     @classmethod
     def from_json(cls, tool: str, text: str, lineno: int) -> FfufResult:
         rec = cast("FfufResult", super().from_json(tool, text, lineno))
+        rec.word = rec.word or _fuzz_word(json.loads(text).get("input"))
         rec.target = rec.url
         rec.kind = "fuzz"
         return rec
+
+
+def _fuzz_word(value: Any) -> str:
+    """The word ffuf put in place of ``FUZZ``, from its base64 ``input`` block."""
+    encoded = value.get("FUZZ") if isinstance(value, dict) else None
+    if not isinstance(encoded, str):
+        return ""
+    try:
+        return base64.b64decode(encoded, validate=True).decode("utf-8", errors="replace")
+    except (binascii.Error, ValueError):
+        return ""
 
 
 # -- Nuclei --------------------------------------------------------------------
@@ -180,12 +238,24 @@ class CveIntel(BaseModel):
 
 
 class NucleiResult(ToolRecord):
-    """Template-based vulnerability scan: ``{"template-id", "info", "matched-at"}``."""
+    """Template-based vulnerability scan: ``{"template-id", "info", "matched-at", ...}``.
+
+    ``extracted_results`` is what the template pulled out of the response (a version, a
+    path, a key name), ``matcher_name`` which of its matchers fired (for ``waf-detect``,
+    the WAF), ``curl_command`` the request that reproduces an HTTP finding.
+    """
 
     template_id: str = Field(default="", validation_alias="template-id")
     template: str = ""
     matched_at: str = Field(default="", validation_alias="matched-at")
     info: dict[str, Any] = Field(default_factory=dict)
+    matcher_name: ExtraText = Field(default="", validation_alias=AliasChoices("matcher-name", "matcher_name"))
+    extracted_results: ExtraTexts = Field(
+        default_factory=list, validation_alias=AliasChoices("extracted-results", "extracted_results")
+    )
+    protocol: ExtraText = Field(default="", validation_alias=AliasChoices("type", "protocol"))
+    ip: ExtraText = ""
+    curl_command: ExtraText = Field(default="", validation_alias=AliasChoices("curl-command", "curl_command"))
     intel: CveIntel | None = None
     #: Set by :mod:`cyberfw.triage` when a rule silences this finding
     #: (``{"reason", "note", "rule", "until"}``); ``None`` otherwise.
@@ -218,6 +288,10 @@ class GitleaksResult(ToolRecord):
     secret: str = Field(default="", validation_alias="Secret")
     file_path: str = Field(default="", validation_alias="File", alias="File")
     commit: str = Field(default="", validation_alias="Commit")
+    line: ExtraText = Field(default="", validation_alias=AliasChoices("StartLine", "line"))
+    author: ExtraText = Field(default="", validation_alias=AliasChoices("Author", "author"))
+    date: ExtraText = Field(default="", validation_alias=AliasChoices("Date", "date"))
+    fingerprint: ExtraText = Field(default="", validation_alias=AliasChoices("Fingerprint", "fingerprint"))
     muted: dict[str, Any] | None = None  # see NucleiResult.muted
 
     @classmethod
@@ -276,6 +350,15 @@ class NmapResult(ToolRecord):
     service: str = ""
     product: str = ""
     version: str = ""
+    protocol: str = "tcp"
+    ip: str = ""
+    #: What nmap adds to the version: ``Ubuntu Linux; protocol 2.0``, ``PHP 7.4.3``.
+    extrainfo: str = ""
+    ostype: str = ""
+    #: ``ssl`` when the service answers inside TLS.
+    tunnel: str = ""
+    #: The products nmap recognised, as CPE names (``cpe:/a:openbsd:openssh:8.9p1``).
+    cpe: list[str] = Field(default_factory=list)
     #: ``ssh OpenSSH 8.9p1`` — the one-line detail the record tables surface.
     service_detail: str = ""
 
@@ -302,6 +385,19 @@ class VirusTotalResult(ToolRecord):
         rec = cast("VirusTotalResult", super().from_json(tool, text, lineno))
         rec.kind = "reputation"
         return rec
+
+
+class SurfaceHost(ToolRecord):
+    """A hostname under the seed that a scanned host gave away (kind ``host``) and no
+    stage found. Built by :mod:`cyberfw.posture.surface`; it was not scanned.
+
+    ``source`` says where the name was seen: ``certificate``, ``csp``, ``page``,
+    ``redirect``, ``cname``; ``seen_on`` on which URLs.
+    """
+
+    host: str = ""
+    source: str = ""
+    seen_on: list[str] = Field(default_factory=list)
 
 
 class Finding(ToolRecord):
