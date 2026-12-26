@@ -24,6 +24,7 @@ import os
 import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -95,6 +96,10 @@ class Reputation:
     reputation: int = 0
     categories: list[str] = field(default_factory=list)
     permalink: str = ""
+    #: ``Fortinet (malware)`` for each engine that flagged the target.
+    flagged_by: list[str] = field(default_factory=list)
+    #: Registrar, creation date, network owner and so on, by a readable name.
+    facts: dict[str, str] = field(default_factory=dict)
 
     @property
     def flagged(self) -> bool:
@@ -114,6 +119,8 @@ class Reputation:
             "reputation": self.reputation,
             "categories": self.categories,
             "permalink": self.permalink,
+            "flagged_by": self.flagged_by,
+            "facts": self.facts,
         }
 
 
@@ -234,6 +241,51 @@ def classify_target(target: str) -> tuple[str, str, str, str]:
     raise VtError(f"{target!r} is not a domain, IP, URL or file hash")
 
 
+#: Attributes of a VirusTotal answer kept as they are, under a readable name.
+_FACTS = {
+    "registrar": "registrar",
+    "creation_date": "registered",
+    "last_modification_date": "last change",
+    "as_owner": "network owner",
+    "asn": "AS number",
+    "network": "network",
+    "country": "country",
+    "last_final_url": "final URL",
+    "title": "title",
+    "tags": "tags",
+    "last_analysis_date": "last analysed",
+}
+
+
+def _facts(attributes: dict[str, Any]) -> dict[str, str]:
+    """What VirusTotal knows about the target besides the verdicts. Dates come as Unix time."""
+    facts: dict[str, str] = {}
+    for key, name in _FACTS.items():
+        value = attributes.get(key)
+        if key.endswith("_date") and isinstance(value, int):
+            try:
+                value = datetime.fromtimestamp(value, timezone.utc).strftime("%Y-%m-%d")
+            except (OverflowError, OSError, ValueError):
+                continue
+        if isinstance(value, list):
+            value = ", ".join(str(item) for item in value)
+        if value not in (None, "", {}):
+            facts[name] = str(value)
+    return facts
+
+
+def _flagged_by(attributes: dict[str, Any]) -> list[str]:
+    """The engines that called the target malicious or suspicious, with their verdicts."""
+    results = attributes.get("last_analysis_results")
+    if not isinstance(results, dict):
+        return []
+    return sorted(
+        f"{engine} ({verdict.get('result') or verdict['category']})"
+        for engine, verdict in results.items()
+        if isinstance(verdict, dict) and verdict.get("category") in ("malicious", "suspicious")
+    )
+
+
 def parse_reputation(target: str, kind: str, gui_kind: str, ident: str, attributes: dict[str, Any]) -> Reputation:
     """Fold a VT ``data.attributes`` object into a :class:`Reputation`."""
     stats = attributes.get("last_analysis_stats") or {}
@@ -250,6 +302,8 @@ def parse_reputation(target: str, kind: str, gui_kind: str, ident: str, attribut
         reputation=int(attributes.get("reputation", 0) or 0),
         categories=categories,
         permalink=f"{_GUI}/{gui_kind}/{ident}",
+        flagged_by=_flagged_by(attributes),
+        facts=_facts(attributes),
     )
 
 

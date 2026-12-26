@@ -61,7 +61,7 @@ class NmapTool(BaseTool):
         return cmd
 
     def parse_output(self, text: str) -> list[ToolRecord]:
-        """Parse an nmap ``-oX`` document into one record per open port with a service."""
+        """Parse an nmap ``-oX`` document into one record per open port."""
         text = text.strip()
         if not text:
             return []
@@ -77,18 +77,20 @@ class NmapTool(BaseTool):
             host = self._host_name(host_el)
             address_el = host_el.find("address")
             address = address_el.get("addr", "") if address_el is not None else ""
+            ptr_el = host_el.find("./hostnames/hostname[@type='PTR']")
             for port_el in host_el.findall("./ports/port"):
                 service_el = port_el.find("service")
                 state_el = port_el.find("state")
+                state = state_el.get("state", "") if state_el is not None else ""
                 # nmap names a closed port's service too, from its table of port numbers.
-                closed = state_el is not None and not state_el.get("state", "").startswith("open")
-                if service_el is None or closed:
+                if (state and not state.startswith("open")) or (service_el is None and not state):
                     continue
+                named = dict(service_el.attrib) if service_el is not None else {}
                 portid = port_el.get("portid", "")
-                service = service_el.get("name", "")
-                product = service_el.get("product", "")
-                version = service_el.get("version", "")
-                extrainfo = service_el.get("extrainfo", "")
+                service = named.get("name", "")
+                product = named.get("product", "")
+                version = named.get("version", "")
+                extrainfo = named.get("extrainfo", "")
                 detail = " ".join(
                     part for part in (service, product, version, f"({extrainfo})" if extrainfo else "") if part
                 )
@@ -105,9 +107,19 @@ class NmapTool(BaseTool):
                         protocol=port_el.get("protocol", "tcp"),
                         ip=address,
                         extrainfo=extrainfo,
-                        ostype=service_el.get("ostype", ""),
-                        tunnel=service_el.get("tunnel", ""),
-                        cpe=[cpe.text for cpe in service_el.findall("cpe") if cpe.text],
+                        ostype=named.get("ostype", ""),
+                        devicetype=named.get("devicetype", ""),
+                        tunnel=named.get("tunnel", ""),
+                        cpe=[cpe.text for cpe in port_el.findall("./service/cpe") if cpe.text],
+                        state=state,
+                        reason=state_el.get("reason", "") if state_el is not None else "",
+                        ptr=ptr_el.get("name", "") if ptr_el is not None else "",
+                        scripts={
+                            script.get("id", ""): script.get("output", "").strip()
+                            for script in port_el.findall("script")
+                            if script.get("output", "").strip()
+                        },
+                        fingerprint=named.get("servicefp", ""),
                         service_detail=detail,
                         target=f"{host}:{portid}",
                         kind="service",

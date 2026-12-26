@@ -4,6 +4,7 @@ nothing a tool prints can change what its record is."""
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -162,7 +163,7 @@ def test_a_mapped_value_renders_as_text_and_a_missing_one_as_nothing() -> None:
 
 
 def test_output_dir_is_the_session_directory_or_else_the_current_one(tmp_path: Path) -> None:
-    text = MANIFESTS["httpx"].replace('command: ["-silent", "-json", "-tls-grab", "-extract-fqdn"]', 'command: ["-o", "{output_dir}/httpx.json"]')
+    text = re.sub(r"command: .*", 'command: ["-o", "{output_dir}/httpx.json"]', MANIFESTS["httpx"])
     tool = compile_manifest("httpx", parse_manifest(text, where="httpx.yaml")).adapter(ToolSpec(name="httpx", repo="o/h"), BINARY)
 
     assert tool.build_cmd(ToolContext(target="x", output_dir=tmp_path))[1:3] == ["-o", f"{tmp_path}/httpx.json"]

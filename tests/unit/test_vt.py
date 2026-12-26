@@ -85,6 +85,23 @@ def test_parse_reputation_folds_stats_and_categories() -> None:
     assert rep.permalink == "https://www.virustotal.com/gui/domain/evil.com"
 
 
+def test_parse_reputation_keeps_who_flagged_it_and_what_else_is_known() -> None:
+    attrs = {
+        "last_analysis_results": {
+            "Sophos": {"category": "malicious", "result": "phishing"},
+            "Fortinet": {"category": "suspicious", "result": None},
+            "ESET": {"category": "harmless", "result": "clean"},
+            "Odd": "not a verdict",
+        },
+        "registrar": "Example Registrar", "creation_date": 1393718400, "asn": 64500, "tags": ["dga", "parked"],
+        "country": "", "last_modification_date": 10**20,
+    }
+    rep = vt.parse_reputation("evil.com", "domain", "domain", "evil.com", attrs)
+
+    assert rep.flagged_by == ["Fortinet (suspicious)", "Sophos (phishing)"]
+    assert rep.facts == {"registrar": "Example Registrar", "registered": "2014-03-02", "AS number": "64500", "tags": "dga, parked"}
+
+
 # -- lookup (mocked transport) ---------------------------------------------------
 async def test_lookup_parses_a_hit_and_sends_the_key() -> None:
     seen: dict[str, str] = {}

@@ -8,7 +8,7 @@ import pytest
 
 from cyberfw.exceptions import ToolNotFoundError
 from cyberfw.manager.registry import ToolSpec
-from cyberfw.plugin import ScanControls, ToolContext
+from cyberfw.plugin import ParseError, ScanControls, ToolContext
 from cyberfw.tools import adapter_for
 from cyberfw.tools.targets import hostname_of
 
@@ -83,6 +83,50 @@ def test_gowitness_saves_screenshots_in_the_output_dir(monkeypatch: pytest.Monke
         ToolContext(target="https://example.com", output_dir=tmp_path / "sess")
     )
     assert command[command.index("--screenshot-path") + 1] == str(tmp_path / "sess" / "screenshots")
+
+
+def _visiting(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[object, Path]:
+    """The adapter with a visit to https://example.com under way, and the file its result goes to."""
+    monkeypatch.setattr("cyberfw.tools.gowitness._find_chrome", lambda *_: "/usr/bin/chrome")
+    adapter = _adapter("gowitness")
+    command = adapter.build_cmd(ToolContext(target="https://example.com", output_dir=tmp_path))  # type: ignore[attr-defined]
+    result = Path(command[command.index("--write-jsonl-file") + 1])
+    result.parent.mkdir(parents=True)
+    return adapter, result
+
+
+def test_gowitness_s_result_is_read_from_its_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """--write-stdout prints only the URL of a visited page; the rest is in the JSON Lines file."""
+    adapter, result = _visiting(monkeypatch, tmp_path)
+    result.write_text('{"url": "https://example.com", "file_name": "a.jpeg", "response_code": 200, "title": "A", '
+                      '"cookies": [{"name": "sid"}]}\n', encoding="utf-8")
+
+    record = adapter.parse_line("https://example.com\n", 1)  # type: ignore[attr-defined]
+
+    assert (record.kind, record.target, record.filename, record.status_code) == ("screenshot", "https://example.com", "a.jpeg", 200)
+    assert '"cookies"' in record.raw  # the report reads the rest of the visit from here
+    assert list(result.parent.iterdir()) == []  # only images stay beside the report
+
+
+@pytest.mark.parametrize("written", [None, ""])
+def test_a_visit_without_a_result_is_a_bad_line_not_a_crash(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, written: str | None
+) -> None:
+    adapter, result = _visiting(monkeypatch, tmp_path)
+    if written is not None:
+        result.write_text(written, encoding="utf-8")
+    with pytest.raises(ParseError, match="no result for https://example.com"):
+        adapter.parse_line("https://example.com", 1)  # type: ignore[attr-defined]
+
+
+def test_two_pages_do_not_share_a_result_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr("cyberfw.tools.gowitness._find_chrome", lambda *_: "/usr/bin/chrome")
+    adapter = _adapter("gowitness")
+    files = set()
+    for target in ("https://a.example.com", "https://a.example.com:8443"):
+        command = adapter.build_cmd(ToolContext(target=target, output_dir=tmp_path))  # type: ignore[attr-defined]
+        files.add(command[command.index("--write-jsonl-file") + 1])
+    assert len(files) == 2
 
 
 def test_gowitness_without_chrome_raises_clear_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -258,6 +302,31 @@ class TestNmapAdapter:
             '</ports></host></nmaprun>'
         )
         assert [r.port for r in self._nmap().parse_output(xml)] == [80]  # type: ignore[attr-defined]
+
+    def test_keeps_the_scripts_the_reason_and_the_reverse_name(self) -> None:
+        xml = (
+            '<nmaprun><host><address addr="192.0.2.1"/><hostnames><hostname name="a.example.com" type="user"/>'
+            '<hostname name="vps1.hoster.example" type="PTR"/></hostnames><ports>'
+            '<port protocol="tcp" portid="443"><state state="open" reason="syn-ack"/>'
+            '<service name="http" devicetype="WAP" servicefp="SF-Port443-TCP"/>'
+            '<script id="http-title" output="&#xa;  Shop"/><script id="empty" output=""/></port>'
+            '</ports></host></nmaprun>'
+        )
+        (web,) = self._nmap().parse_output(xml)  # type: ignore[attr-defined]
+
+        assert (web.host, web.ptr) == ("a.example.com", "vps1.hoster.example")
+        assert (web.state, web.reason, web.devicetype, web.fingerprint) == ("open", "syn-ack", "WAP", "SF-Port443-TCP")
+        assert web.scripts == {"http-title": "Shop"}
+
+    def test_an_open_port_nmap_cannot_name_is_still_open(self) -> None:
+        xml = (
+            '<nmaprun><host><address addr="192.0.2.1"/><ports>'
+            '<port protocol="tcp" portid="9999"><state state="open"/></port>'
+            '<port protocol="tcp" portid="9998"><state state="filtered"/></port></ports></host></nmaprun>'
+        )
+        (port,) = self._nmap().parse_output(xml)  # type: ignore[attr-defined]
+
+        assert (port.port, port.service, port.target) == (9999, "", "192.0.2.1:9999")
 
     def test_malformed_or_empty_xml_yields_no_records(self) -> None:
         assert self._nmap().parse_output("not xml <<<") == []  # type: ignore[attr-defined]

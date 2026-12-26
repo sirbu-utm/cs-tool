@@ -97,6 +97,15 @@ class TestJsonReport:
         with pytest.raises(ReportError):
             json_report_gen(_ok_result(), output_path=blocked)
 
+    def test_json_report_carries_the_changes_block(self, tmp_path: Path) -> None:
+        from cyberfw.report.diff import Change, RunDiff
+
+        changes = RunDiff(baseline={"session_id": "s-old"}, changes=[Change("subdomain", "added", "new subdomain", "x.example.com")])
+        path = json_report_gen(_ok_result(), output_path=tmp_path / "r.json", changes=changes)
+        block = json.loads(path.read_text(encoding="utf-8"))["changes"]
+        assert block["summary"] == ["1 new subdomain"] and block["baseline"]["session_id"] == "s-old"
+        assert "changes" not in json.loads(json_report_gen(_ok_result(), output_path=tmp_path / "plain.json").read_text("utf-8"))
+
 
 class TestHtmlReport:
     def test_writes_self_contained_page(self, tmp_path: Path) -> None:
@@ -106,11 +115,14 @@ class TestHtmlReport:
         assert "success" in text
         assert "api.example.com" in text
         assert "Chk" in text
-        assert "Stages" in text and "Records" in text
+        assert "How the scan ran" in text and "All records" in text
+        assert "<link" not in text and 'src="http' not in text  # nothing is loaded from elsewhere
 
-    def test_failed_status_pill(self, tmp_path: Path) -> None:
+    def test_a_failed_stage_is_said_at_the_top_and_explained(self, tmp_path: Path) -> None:
         text = html_report_gen(_failed_result(), output_path=tmp_path / "r.html").read_text(encoding="utf-8")
-        assert '<span class="pill failed"><i></i>failed</span>' in text
+        assert '<span class="bad">The scan is incomplete.</span>' in text
+        assert "1 failed of 1 stage" in text
+        assert "<td>boom</td>" in text
 
     def test_empty_result_renders_placeholders(self, tmp_path: Path) -> None:
         empty = PipelineResult(nodes=[], records=[])
@@ -181,7 +193,7 @@ class TestRunProvenance:
         assert "example.com" in text
         assert "subfinder 2.6.6" in text
         assert "windows/amd64" in text
-        assert "42" in text and "2026-09-22" in text
+        assert "42.0 s" in text and "22 September 2026, 12:00 UTC" in text
 
     def test_html_seed_is_escaped(self, tmp_path: Path) -> None:
         run = RunInfo(pipeline="p", seed="<script>alert(1)</script>")
@@ -217,12 +229,23 @@ def _scan_result() -> PipelineResult:
     return PipelineResult(nodes=nodes, records=records)
 
 
-class TestHtmlDashboard:
+class TestHtmlPage:
     @staticmethod
-    def _page(tmp_path: Path, result: PipelineResult | None = None, run: RunInfo | None = None) -> str:
-        path = html_report_gen(result or _scan_result(), output_path=tmp_path / "r.html", run=run)
+    def _page(tmp_path: Path, result: PipelineResult | None = None, run: RunInfo | None = None, **kwargs: object) -> str:
+        path = html_report_gen(result or _scan_result(), output_path=tmp_path / "r.html", run=run, **kwargs)  # type: ignore[arg-type]
         return path.read_text(encoding="utf-8")
 
+    @staticmethod
+    def _section(text: str, anchor: str) -> str:
+        return text.split(f'<section id="{anchor}">', 1)[1].split("</section>", 1)[0]
+
+    @staticmethod
+    def _one(record: ToolRecord, *more: ToolRecord) -> PipelineResult:
+        """A finished one-stage run that found these records."""
+        records = [record, *more]
+        return PipelineResult(nodes=[NodeResult(node=Node(tool=record.tool, stage="s"), count=len(records))], records=records)
+
+    # -- the page itself
     def test_csp_admits_exactly_the_inline_scripts(self, tmp_path: Path) -> None:
         """Editing a script without its hash would silently switch the page's JS off."""
         text = self._page(tmp_path)
@@ -240,78 +263,170 @@ class TestHtmlDashboard:
         assert "<img src=x onerror" not in text
         assert "&lt;img src=x onerror=alert(1)&gt;" in text
         assert 'href="javascript:' not in text
-        assert '<a href="https://a.example.com/x" target="_blank" rel="noopener noreferrer">' in text
+        assert 'href="https://a.example.com/x" target="_blank" rel="noopener noreferrer">' in text
 
-    def test_hosts_fold_findings_onto_the_discovered_host(self, tmp_path: Path) -> None:
+    def test_braces_in_scan_data_reach_the_page_as_they_are(self, tmp_path: Path) -> None:
+        text = self._page(tmp_path, self._one(_rec("httpx", {"url": "https://a.example.com", "status_code": 200, "title": "{x} {{y}}"})))
+        assert "{x} {{y}}" in text
+
+    def test_every_section_is_in_the_contents_in_order(self, tmp_path: Path) -> None:
         text = self._page(tmp_path)
-        hosts = text.split('<table class="hosts">', 1)[1].split("</table>", 1)[0]
-        assert hosts.count("a.example.com") == 1  # subfinder, httpx, nuclei and gowitness on one row
-        assert '<span class="sevn sev-critical" title="critical">1 crit</span>' in hosts
-        assert "b.example.com" in hosts
-        assert '<i class="ld"></i>src</td>' not in hosts  # a gitleaks file path is not a host
+        contents = re.findall(r'<li><span class="no">(\d+)</span><a href="#(\w+)">', text)
+        sections = re.findall(r'<section id="(\w+)"><h2>(\d+)\. ', text)
+        assert [(number, anchor) for number, anchor in contents] == [(number, anchor) for anchor, number in sections]
+        assert [anchor for _, anchor in contents] == ["findings", "secrets", "hosts", "observations", "screenshots", "scan", "records"]
 
-    def test_hosts_show_virustotal_reputation_when_enriched(self, tmp_path: Path) -> None:
-        records = [
-            _rec("subfinder", {"host": "evil.example.com", "source": "crtsh"}),
-            _rec("virustotal", {
-                "target": "evil.example.com", "vt_kind": "domain", "found": True,
-                "malicious": 7, "suspicious": 1, "harmless": 50,
-                "permalink": "https://www.virustotal.com/gui/domain/evil.example.com",
-            }),
-        ]
-        result = PipelineResult(
-            nodes=[NodeResult(node=Node(tool="subfinder", stage="s"), ok=True, count=1)],
-            records=records,
-        )
-        hosts = self._page(tmp_path, result).split('<table class="hosts">', 1)[1].split("</table>", 1)[0]
-        assert "<th>reputation</th>" in hosts
-        assert '<span class="badge sev-critical">7 malicious</span>' in hosts
-        assert 'href="https://www.virustotal.com/gui/domain/evil.example.com"' in hosts
+    # -- what came of it
+    def test_the_opening_says_what_was_found(self, tmp_path: Path) -> None:
+        opening = self._page(tmp_path, run=RunInfo(seed="example.com")).split("</header>", 1)[0]
+        assert "<h1>Scan of example.com</h1>" in opening
+        assert '<a href="#hosts">3 hosts</a>: 1 of them answers over HTTP' in opening
+        assert "1 is known by name only" in opening
+        assert '<a href="#findings">1 problem</a>' in opening and "1 observation describes the setup" in opening
+        assert '<a href="#secrets">1 secret</a>' in opening
+        assert "The scan is incomplete." in opening and "shots (skipped)" in opening
+        assert '<th scope="col" class="critical">critical</th>' in opening and "<td>1</td><td>0</td>" in opening
 
-    def test_hosts_omit_the_reputation_column_without_virustotal(self, tmp_path: Path) -> None:
-        hosts = self._page(tmp_path).split('<table class="hosts">', 1)[1].split("</table>", 1)[0]
-        assert "<th>reputation</th>" not in hosts
+    def test_nothing_found_is_said_only_when_nuclei_ran(self, tmp_path: Path) -> None:
+        ran = PipelineResult(nodes=[NodeResult(node=Node(tool="nuclei", stage="v"), ok=True, count=0)])
+        assert "No problems were found" in self._page(tmp_path, ran)
+        skipped = PipelineResult(nodes=[NodeResult(node=Node(tool="nuclei", stage="v"), ok=False, skipped=True, error="skipped")])
+        assert "No problems were found" not in self._page(tmp_path, skipped)
 
     def test_cve_intel_puts_exploited_findings_first(self, tmp_path: Path) -> None:
-        from cyberfw.pipeline.schemas import CveIntel, NucleiResult
+        from cyberfw.pipeline.schemas import CveIntel
 
         hot = _rec("nuclei", {"template-id": "CVE-2021-44228", "matched-at": "https://a.example.com/",
                               "info": {"name": "Log4Shell", "severity": "medium"}})
         cold = _rec("nuclei", {"template-id": "t-crit", "matched-at": "https://a.example.com/c",
                                "info": {"name": "Cold critical", "severity": "critical"}}, 2)
+        dull = _rec("nuclei", {"template-id": "t-low", "matched-at": "https://a.example.com/l",
+                               "info": {"name": "Dull low", "severity": "low"}}, 3)
         assert isinstance(hot, NucleiResult)
         hot.intel = CveIntel(
             cves=["CVE-2021-44228"], priority="now", kev=True, kev_added="2021-12-10",
             ransomware=True, epss=0.944, exploits=["50592"], metasploit=True,
         )
-        result = PipelineResult(
-            nodes=[NodeResult(node=Node(tool="nuclei", stage="v"), ok=True, count=2)], records=[hot, cold]
-        )
-        text = self._page(tmp_path, result)
+        text = self._page(tmp_path, self._one(cold, dull, hot))
 
-        panel = text.split('<div class="panel fixfirst">', 1)[1].split("</ol>", 1)[0]
-        assert "Log4Shell" in panel and "Cold critical" not in panel  # only findings with a signal
-        assert "fix now" in panel and "exploited in the wild (CISA KEV)" in panel and "EPSS 94%" in panel
-        card = text.split('<article class="card sev-medium"', 1)[1].split("</article>", 1)[0]
-        assert '<span class="badge sev-critical">fix now</span>' in card
-        assert "KEV since 2021-12-10" in card and "Metasploit module" in card
-        assert 'href="https://www.exploit-db.com/exploits/50592"' in card
-        assert '<span class="lbl">exploited</span>' in text  # the overview tile
-        assert "2 vulnerabilities · 0 secrets · 1 exploited in the wild" in text  # section heading
+        first = text.split('<ol class="first">', 1)[1].split("</ol>", 1)[0]
+        assert first.index("Log4Shell") < first.index("Cold critical") and "Dull low" not in first
+        why = "Fix now: exploited in real attacks (CISA KEV since 2021-12-10); used by ransomware; 94% chance"
+        assert why in first and why in self._section(text, "findings")
+        assert 'href="https://www.exploit-db.com/exploits/50592"' in first
 
     def test_epss_near_certainty_is_not_rounded_to_100_percent(self, tmp_path: Path) -> None:
-        from cyberfw.pipeline.schemas import CveIntel, NucleiResult
+        from cyberfw.pipeline.schemas import CveIntel
 
         rec = _rec("nuclei", {"template-id": "CVE-2021-44228", "matched-at": "https://a.example.com/",
                               "info": {"name": "Log4Shell", "severity": "critical"}})
         assert isinstance(rec, NucleiResult)
         rec.intel = CveIntel(cves=["CVE-2021-44228"], priority="soon", epss=0.99999)
-        result = PipelineResult(nodes=[NodeResult(node=Node(tool="nuclei", stage="v"), ok=True, count=1)], records=[rec])
-        text = self._page(tmp_path, result)
-        assert "EPSS &gt;99.9%" in text
-        assert "EPSS 100%" not in text
+        text = self._page(tmp_path, self._one(rec))
+        assert "&gt;99.9% chance" in text and "100% chance" not in text
 
-    def test_tls_section_lists_certificates_soonest_first(self, tmp_path: Path) -> None:
+    # -- findings and observations
+    def test_one_check_in_many_places_is_one_entry(self, tmp_path: Path) -> None:
+        def missing(host: str, header: str, lineno: int) -> ToolRecord:
+            return _rec("nuclei", {"template-id": "headers", "matched-at": f"https://{host}", "matcher-name": header,
+                                   "request": "GET / HTTP/1.1", "response": "HTTP/1.1 200 OK",
+                                   "info": {"name": "Missing headers", "severity": "info"}}, lineno)
+
+        text = self._page(tmp_path, self._one(
+            missing("a.example.com", "hsts", 1), missing("a.example.com", "csp", 2), missing("b.example.com", "csp", 3),
+        ))
+        section = self._section(text, "observations")
+        assert section.count('<span class="name">Missing headers</span>') == 1
+        assert "<span>hsts, csp</span><span>2 hosts</span>" in section
+        assert "<td>hsts, csp</td>" in section  # both headers on the one row of a.example.com
+        assert "Request and response (2)" in section  # the same answer is not repeated per header
+
+    def test_a_finding_shows_everything_nuclei_said(self, tmp_path: Path) -> None:
+        text = self._page(tmp_path, self._one(_rec("nuclei", {
+            "template-id": "CVE-2021-41773", "matched-at": "https://a.example.com/cgi-bin/", "ip": "192.0.2.1",
+            "template-url": "https://cloud.projectdiscovery.io/public/CVE-2021-41773",
+            "timestamp": "2026-12-26T14:31:07.1234567+02:00", "matcher-name": "passwd",
+            "extracted-results": ["root:x:0:0:"], "curl-command": "curl -X 'GET' 'https://a.example.com'",
+            "request": "GET /cgi-bin/ HTTP/1.1\r\nHost: a.example.com", "response": "HTTP/1.1 200 OK\r\n\r\n<b>" + "x" * 5000,
+            "info": {"name": "Path traversal", "severity": "high", "author": ["someone"], "tags": ["cve", "apache"],
+                     "description": "Reads `/etc/passwd`.", "impact": "Files leak.", "remediation": "Upgrade.",
+                     "reference": ["https://httpd.apache.org/x"], "metadata": {"vendor": "apache"},
+                     "classification": {"cve-id": ["cve-2021-41773"], "cwe-id": ["cwe-22"], "cvss-score": 7.5,
+                                        "cvss-metrics": "CVSS:3.1/AV:N", "cpe": "cpe:2.3:a:apache:http_server"}},
+        })))
+        entry = self._section(text, "findings")
+        for shown in (
+            "Reads <code>/etc/passwd</code>.", "Files leak.", "Upgrade.", "7.5 CVSS:3.1/AV:N", "someone", "cve, apache",
+            'href="https://nvd.nist.gov/vuln/detail/CVE-2021-41773"', 'href="https://cwe.mitre.org/data/definitions/22.html"',
+            'href="https://httpd.apache.org/x"', "cpe:2.3:a:apache:http_server", "vendor: apache", "<td>passwd</td>",
+            "root:x:0:0:", "192.0.2.1", "12:31:07", "curl -X &#x27;GET&#x27;", "Host: a.example.com", "&lt;b&gt;xxx",
+            "more characters in report.json",
+        ):
+            assert shown in entry, shown
+        assert "x" * 4001 not in entry  # a long response is cut, and says so
+
+    def test_muted_findings_are_set_aside_not_counted(self, tmp_path: Path) -> None:
+        active = _rec("nuclei", {"template-id": "rce", "matched-at": "https://a.example.com/x",
+                                 "info": {"name": "Critical RCE", "severity": "critical"}})
+        muted = _rec("nuclei", {"template-id": "self-signed", "matched-at": "https://dev.example.com/",
+                                "info": {"name": "Self-signed cert", "severity": "medium"}}, 2)
+        assert isinstance(muted, NucleiResult)
+        muted.muted = {"reason": "accepted_risk", "rule": "m1", "note": "internal dev box", "until": "2027-06-01"}
+        text = self._page(tmp_path, self._one(active, muted))
+
+        assert "1 problem</a> to look at" in text
+        findings, aside = self._section(text, "findings"), self._section(text, "muted")
+        assert "Critical RCE" in findings and "Self-signed cert" not in findings
+        assert "Self-signed cert" in aside and "accepted risk" in aside
+        assert "internal dev box" in aside and "2027-06-01" in aside
+        assert "Self-signed cert (muted)" in self._section(text, "hosts")  # the host still has it
+
+    # -- hosts
+    def test_a_host_s_row_holds_all_that_is_known_about_it(self, tmp_path: Path) -> None:
+        text = self._page(tmp_path)
+        hosts = self._section(text, "hosts")
+        assert hosts.count('<span class="name">a.example.com</span>') == 1  # four tools, one row
+        assert '<span class="sev critical">1 critical</span>' in hosts
+        assert "b.example.com" in hosts.split("Known by name only", 1)[1]
+        assert '<span class="name">src</span>' not in hosts  # a gitleaks file path is not a host
+
+    def test_response_headers_and_mentioned_hosts_are_shown(self, tmp_path: Path) -> None:
+        text = self._page(tmp_path, self._one(_rec("httpx", {
+            "url": "https://a.example.com", "status_code": 200, "webserver": "nginx/1.18.0", "tech": ["PHP:7.4.3"],
+            "header": {"x_powered_by": "PHP/7.4.3"}, "csp": {"fqdn": ["cdn.example.net"]}, "body_fqdn": ["api.example.com"],
+            "time": "2.3722687s", "words": 7, "lines": 1, "content_length": 1960, "location": "https://b.example.com/",
+        })))
+        hosts = self._section(text, "hosts")
+        for shown in ("nginx/1.18.0", "PHP:7.4.3", "x-powered-by: PHP/7.4.3", "cdn.example.net, api.example.com",
+                      "2.37 s", "2.0 kB, 7 words, 1 line", 'href="https://b.example.com/"'):
+            assert shown in hosts, shown
+
+    def test_a_browser_visit_shows_cookies_console_and_other_hosts(self, tmp_path: Path) -> None:
+        text = self._page(tmp_path, self._one(_rec("gowitness", {
+            "url": "https://a.example.com", "final_url": "https://a.example.com/home", "file_name": "a.jpeg", "response_code": 200,
+            "technologies": [{"value": "jQuery:3.4.1"}], "console": [{"type": "warning", "value": "debug <build>"}],
+            "cookies": [{"name": "sid", "value": "s3cret", "domain": "a.example.com", "secure": False, "http_only": True, "session": True}],
+            "network": [{"url": "https://a.example.com/", "status_code": 200}, {"url": "https://cdn.example.net/a.js", "status_code": 404}],
+        })))
+        hosts = self._section(text, "hosts")
+        for shown in ("https://a.example.com/home", "jQuery:3.4.1", "debug &lt;build&gt;", "cdn.example.net (1)",
+                      "with the session", "Requests the page made (2)", 'href="screenshots/a.jpeg"'):
+            assert shown in hosts, shown
+        assert "s3cret" not in text  # a cookie's value is not for a page that gets mailed
+
+    def test_a_page_without_a_screenshot_says_why(self, tmp_path: Path) -> None:
+        text = self._page(tmp_path, self._one(_rec("gowitness", {
+            "url": "https://a.example.com", "file_name": "", "failed": True, "failed_reason": "context deadline exceeded",
+        })))
+        assert "not taken: context deadline exceeded" in self._section(text, "hosts")
+        assert '<section id="screenshots">' not in text
+
+    def test_screenshots_link_into_the_session(self, tmp_path: Path) -> None:
+        assert 'src="screenshots/https%20a.example.com.jpeg"' in self._section(self._page(tmp_path), "screenshots")
+        assert '<section id="screenshots">' not in self._page(tmp_path, _ok_result())
+
+    # -- certificates, email, reputation
+    def test_certificates_are_listed_soonest_to_run_out_first(self, tmp_path: Path) -> None:
         now = datetime(2026, 10, 9, 12, 0, tzinfo=timezone.utc)
 
         def site(host: str, days: int, **flags: object) -> ToolRecord:
@@ -322,41 +437,53 @@ class TestHtmlDashboard:
 
         result = PipelineResult(
             nodes=[NodeResult(node=Node(tool="httpx", stage="live"), ok=True, count=3)],
-            records=[site("later.example.com", 200), site("soon.example.com", 5),
-                     site("dead.example.com", -3, expired=True)],
+            records=[site("later.example.com", 200, subject_an=["later.example.com", "www.example.com"], serial="62:BA",
+                          fingerprint_hash={"sha256": "f16f"}),
+                     site("soon.example.com", 5), site("dead.example.com", -3, expired=True)],
             started_at=now - timedelta(minutes=1),
-            finished_at=now,  # countdowns are measured from the end of the scan
+            finished_at=now,  # days are counted from the end of the scan
         )
         text = self._page(tmp_path, result)
-        table = text.split('<table class="certs">', 1)[1].split("</table>", 1)[0]
+        table = self._section(text, "certificates")
         assert table.index("dead.example.com") < table.index("soon.example.com") < table.index("later.example.com")
-        assert '<span class="badge sev-critical">expired</span>' in table
-        assert '<span class="badge sev-critical">5 days</span>' in table  # inside a week
-        assert '<span class="mono">200 days</span>' in table  # nothing to flag
-        assert "3 seen · 1 expired · 1 expire within 30 days" in text
-        assert '<span class="lbl">certificates</span>' in text
-        assert "tls={" not in text  # the raw block stays out of the record table's detail column
+        assert '<span class="bad">expired (2026-10-06)</span>' in table
+        assert '<span class="bad">5 days left (2026-10-14)</span>' in table
+        assert "<td>200 days left (2027-04-27)</td>" in table  # nothing to flag
+        assert "later.example.com, www.example.com" in table and "62:BA" in table and "f16f" in table
+        assert "1 certificate has expired and 1 certificate runs out within 30 days" in text
 
-    def test_email_section_and_card_carry_the_verdict_and_the_fix(self, tmp_path: Path) -> None:
+    def test_email_section_carries_the_verdict_and_the_records(self, tmp_path: Path) -> None:
         from cyberfw.posture import mail
 
         posture, found = mail.assess(
             "shop.test", mx=["mx.shop.test"], null_mx=False, spf=["v=spf1 mx ~all"],
             spf_policy="~all", dmarc=[], dmarc_domain="",
         )
-        result = PipelineResult(
-            nodes=[NodeResult(node=Node(tool="subfinder", stage="s"), ok=True, count=0)],
-            records=[posture, *found],
-        )
-        text = self._page(tmp_path, result)
-        section = text.split('<section id="email"', 1)[1].split("</section>", 1)[0]
-        assert '<span class="badge t-err">can be spoofed</span>' in section
-        assert "v=spf1 mx ~all" in section and "no DMARC record" in section and "mx.shop.test" in section
-        card = text.split('<article class="card sev-medium"', 1)[1].split("</article>", 1)[0]
-        assert "No DMARC record" in card and '<p class="fix"><b>Fix:</b>' in card
-        assert "<code>_dmarc.shop.test</code>" in card  # backticked DNS names render as code
-        assert '<span class="lbl">email spoofing</span>' in text
+        text = self._page(tmp_path, self._one(posture, *found))
+        section = self._section(text, "email")
+        assert '<span class="bad">Anyone can send mail that looks like it comes from shop.test.</span>' in section
+        assert "v=spf1 mx ~all" in section and "mx.shop.test" in section and "<td>none</td>" in section
+        finding = self._section(text, "findings")
+        assert "No DMARC record" in finding and "How to fix" in finding
+        assert "<code>_dmarc.shop.test</code>" in finding  # backticked DNS names render as code
+        assert '<a href="#email">Mail can be forged</a> in the name of shop.test.' in text
 
+    def test_reputation_names_the_engines_and_the_unknown(self, tmp_path: Path) -> None:
+        text = self._page(tmp_path, self._one(
+            _rec("virustotal", {
+                "target": "evil.example.com", "vt_kind": "domain", "found": True, "malicious": 7, "harmless": 50,
+                "permalink": "https://www.virustotal.com/gui/domain/evil.example.com",
+                "flagged_by": ["Fortinet (malware)"], "facts": {"registrar": "Example Registrar"},
+            }),
+            _rec("virustotal", {"target": "new.example.com", "vt_kind": "domain", "found": False}),
+        ))
+        section = self._section(text, "reputation")
+        assert 'href="https://www.virustotal.com/gui/domain/evil.example.com"' in section
+        assert '<span class="bad">7</span>' in section
+        assert "Fortinet (malware)" in section and "registrar: Example Registrar" in section
+        assert "VirusTotal has never seen new.example.com." in section
+
+    # -- changes, the scan, the records
     def test_changes_section_lists_what_changed_since_the_earlier_run(self, tmp_path: Path) -> None:
         from cyberfw.report.diff import BAD, GOOD, Change, RunDiff
 
@@ -370,109 +497,57 @@ class TestHtmlDashboard:
             ],
             not_compared=["nuclei did not run (or did not finish) in the earlier run"],
         )
-        path = html_report_gen(_scan_result(), output_path=tmp_path / "r.html", changes=changes)
-        text = path.read_text(encoding="utf-8")
-
-        section = text.split('<section id="changes"', 1)[1].split("</section>", 1)[0]
-        assert "since 2026-10-01 10:00 UTC · session s-old" in section
-        assert '<span class="chip">1 new finding</span>' in section and '<span class="chip">1 port opened</span>' in section
-        assert '<span class="badge sev-high">new finding</span>' in section  # bad news wears its severity
-        assert '<span class="tag">port opened</span>' in section  # neutral
-        assert '<span class="badge t-ok">gone</span>' in section  # good news is not red
+        text = self._page(tmp_path, changes=changes)
+        section = self._section(text, "changes")
+        assert "1 October 2026, 10:00 UTC" in section and "s-old" in section
+        assert '<span class="sev high">new finding</span>' in section  # bad news wears its severity
+        assert "<td>port opened</td>" in section and "<td>gone</td>" in section  # the rest does not
         assert "&lt;b&gt;XSS&lt;/b&gt;" in section and "<b>XSS</b>" not in section  # scan data is escaped
-        assert "not compared: nuclei did not run" in section
-        assert '<span class="lbl">new since last scan</span>' in text
-        assert text.index('id="changes"') < text.index('id="pipeline"')  # right after the overview
+        assert "nuclei did not run" in section
+        assert '<a href="#changes">Since the scan of 1 October 2026</a>: 1 new finding' in text
+        assert text.index('id="changes"') < text.index('id="findings"')
 
-    def test_a_finding_that_became_exploited_turns_the_tile_red(self, tmp_path: Path) -> None:
-        from cyberfw.report.diff import BAD, Change, RunDiff
+    def test_nothing_changed_takes_a_sentence_not_a_section(self, tmp_path: Path) -> None:
+        from cyberfw.report.diff import RunDiff
 
-        flip = Change("finding", "changed", "now exploited", "Path traversal", "https://a/", "medium", BAD)
-        path = html_report_gen(_scan_result(), output_path=tmp_path / "r.html",
-                               changes=RunDiff(baseline={}, changes=[flip]))
-        tile = path.read_text(encoding="utf-8").split('<span class="lbl">new since last scan</span>', 1)[0]
-        assert tile.rsplit('<div class="tile ', 1)[1].startswith("t-err")
+        text = self._page(tmp_path, changes=RunDiff(baseline={"started_at": "2026-10-01T10:00:00+00:00"}))
+        assert "Nothing changed since the scan of 1 October 2026." in text
+        assert '<section id="changes">' not in text
 
-    def test_json_report_carries_the_changes_block(self, tmp_path: Path) -> None:
-        from cyberfw.report.diff import Change, RunDiff
-
-        changes = RunDiff(baseline={"session_id": "s-old"}, changes=[Change("subdomain", "added", "new subdomain", "x.example.com")])
-        path = json_report_gen(_scan_result(), output_path=tmp_path / "r.json", changes=changes)
-        block = json.loads(path.read_text(encoding="utf-8"))["changes"]
-        assert block["summary"] == ["1 new subdomain"] and block["baseline"]["session_id"] == "s-old"
-        assert "changes" not in json.loads(json_report_gen(_scan_result(), output_path=tmp_path / "plain.json").read_text("utf-8"))
-
-    def test_muted_findings_are_set_aside_not_counted(self, tmp_path: Path) -> None:
-        active = _rec("nuclei", {"template-id": "rce", "matched-at": "https://a.example.com/x",
-                                 "info": {"name": "Critical RCE", "severity": "critical"}})
-        muted = _rec("nuclei", {"template-id": "self-signed", "matched-at": "https://dev.example.com/",
-                                "info": {"name": "Self-signed cert", "severity": "medium"}}, 2)
-        from cyberfw.pipeline.schemas import NucleiResult
-        assert isinstance(muted, NucleiResult)
-        muted.muted = {"reason": "accepted_risk", "rule": "m1", "note": "internal dev box"}
-        result = PipelineResult(
-            nodes=[NodeResult(node=Node(tool="nuclei", stage="v"), ok=True, count=2)], records=[active, muted]
-        )
-        text = self._page(tmp_path, result)
-
-        findings = text.split('<section id="findings"', 1)[1].split("</section>", 1)[0]
-        assert "1 vulnerabilities · 0 secrets · 1 muted" in findings  # active count, then muted
-        muted_block = findings.split('<details class="more muted-f">', 1)[1]
-        assert "Self-signed cert" in muted_block and "accepted risk · internal dev box" in muted_block
-        cards = findings.split('<details class="more muted-f">', 1)[0]
-        assert "Critical RCE" in cards and "Self-signed cert" not in cards  # muted is out of the active cards
-        assert '<b data-count="1">1</b><span>findings</span>' in text  # donut counts only the active finding
-        assert "dev.example.com" in text  # still on the host map / record table
-
-    def test_no_intel_means_no_fix_first_panel(self, tmp_path: Path) -> None:
-        text = self._page(tmp_path)
-        assert 'class="panel fixfirst"' not in text
-        assert '<span class="lbl">exploited</span>' not in text
-
-    def test_severity_donut_and_cards(self, tmp_path: Path) -> None:
-        text = self._page(tmp_path)
-        assert text.count('class="seg sev-') == 2  # critical + info
-        assert '<b data-count="2">2</b><span>findings</span>' in text
-        card = text.split('<article class="card sev-critical"', 1)[1].split("</article>", 1)[0]
-        assert "Bad Thing" in card and "CVSS 9.8" in card
-        assert card.count("CVE-2024-1") == 1  # the template id is not repeated as a CVE chip
-        assert '<h4>aws-key</h4>' in text
-
-    def test_clean_state_only_when_nuclei_actually_ran(self, tmp_path: Path) -> None:
-        ran = PipelineResult(nodes=[NodeResult(node=Node(tool="nuclei", stage="v"), ok=True, count=0)])
-        assert "No vulnerabilities found" in self._page(tmp_path, ran)
-        skipped = PipelineResult(
-            nodes=[NodeResult(node=Node(tool="nuclei", stage="v"), ok=False, skipped=True, error="skipped")]
-        )
-        assert "No vulnerabilities found" not in self._page(tmp_path, skipped)
-
-    def test_pipeline_graph_follows_input_from(self, tmp_path: Path) -> None:
-        text = self._page(tmp_path, run=RunInfo(seed="example.com"))
-        flow = text.split('<div class="panel flow">', 1)[1].split("</svg>", 1)[0]
-        assert flow.count('class="fn st-') == 5 and 'class="fn seed"' in flow
-        assert flow.count('class="edge ') == 5  # one edge into every stage
-        # nuclei and gowitness both read httpx, so their edges start at the same point
-        starts = re.findall(r'class="edge (\w+)" pathLength="1" d="M([\d.,]+) ', flow)
-        assert starts[2][1] == starts[3][1]
-        assert starts[3][0] == "skip"
-        assert '<g class="fn st-skipped"' in flow
-
-    def test_screenshot_gallery_links_into_the_session(self, tmp_path: Path) -> None:
-        text = self._page(tmp_path)
-        assert 'src="screenshots/https%20a.example.com.jpeg"' in text
-        assert 'id="lightbox"' in text
-        assert 'id="lightbox"' not in self._page(tmp_path, _ok_result())
+    def test_the_stages_say_what_they_read_and_why_they_failed(self, tmp_path: Path) -> None:
+        result = _scan_result()
+        result.excluded = ["partner.example.com"]
+        scan = self._section(self._page(tmp_path, result, RunInfo(seed="example.com", tool_versions={"nuclei": "3.6.0"})), "scan")
+        rows = [re.findall(r"<td[^>]*>(.*?)</td>", row) for row in scan.split("<tr>")[2:]]
+        assert [row[:3] for row in rows[:4]] == [
+            ["subs", "subfinder", "example.com"], ["live", "httpx", "subs"],
+            ["vulns", "nuclei 3.6.0", "live"], ["shots", "gowitness", "live"],
+        ]
+        assert '<span class="bad">skipped</span>' in rows[3] and "partner.example.com" in scan
 
     def test_every_record_is_in_the_page_without_javascript(self, tmp_path: Path) -> None:
         records = [_rec("subfinder", {"host": f"h{i}.example.com"}, i) for i in range(1, 1201)]
-        result = PipelineResult(nodes=[NodeResult(node=Node(tool="subfinder", stage="s"), count=1200)], records=records)
-        text = self._page(tmp_path, result)
-        table = text.split('<table id="record-table">', 1)[1].split("</table>", 1)[0]
+        table = self._section(self._page(tmp_path, self._one(*records)), "records")
         assert table.count('<tr data-tool="subfinder"') == 1200
-        assert '<button id="more" class="more-btn" type="button" hidden>' in text
+        assert '<button id="more" type="button" hidden>' in table
 
-    def test_tiles_count_what_was_found(self, tmp_path: Path) -> None:
-        text = self._page(tmp_path)
-        assert '<span class="lbl">findings</span><b class="num"><span data-count="2">2</span></b>' in text
-        assert '<span class="lbl">stages</span><b class="num"><span data-count="4">4</span><span class="of">/5</span>' in text
-        assert '<span class="lbl">secrets</span>' in text
+    def test_a_record_s_row_has_every_field_the_tool_printed(self, tmp_path: Path) -> None:
+        """Also one no section knows about: a flag the user added in registry.yaml, a newer tool."""
+        records = self._section(self._page(tmp_path, self._one(
+            _rec("httpx", {"url": "https://a.example.com", "status_code": 200, "favicon": "-123", "asn": {"as_number": "AS64500"}}),
+            _rec("ffuf", {"input": {"FUZZ": "YWRtaW4="}, "url": "https://a.example.com/admin", "status": 200, "position": 7}, 2),
+            _rec("nuclei", {"template-id": "t", "matched-at": "https://a.example.com", "template-path": "/home/ann/templates/t.yaml",
+                            "extractor-name": "version", "info": {"name": "Version", "severity": "info"}}, 3),
+        )), "records")
+        assert "favicon: -123" in records and "AS64500" in records
+        assert "word: admin" in records and "position: 7" in records
+        assert "name: Version; severity: info" in records and "extractor-name: version" in records
+        assert "/home/ann" not in records  # where the templates lie is this computer's business
+
+    def test_secrets_say_where_they_are(self, tmp_path: Path) -> None:
+        secret = _rec("gitleaks", {"RuleID": "aws-key", "Description": "AWS key", "File": "src/config.py", "StartLine": 12,
+                                   "StartColumn": 5, "Match": "REDACTED", "Entropy": 4.1219, "Commit": "0123456789abcdef",
+                                   "Author": "Ann", "Email": "ann@example.com", "Message": "add config"})
+        section = self._section(self._page(tmp_path, self._one(secret)), "secrets")
+        for shown in ("aws-key", "AWS key", "src/config.py", "12:5", "REDACTED", "4.12", "0123456789<", "Ann ann@example.com", "add config"):
+            assert shown in section, shown

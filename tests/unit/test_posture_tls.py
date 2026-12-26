@@ -44,6 +44,17 @@ def test_certificates_one_per_host_and_port() -> None:
     assert cert.not_after is not None and cert.not_after.tzinfo is not None  # the Z suffix parsed on 3.10
 
 
+def test_a_certificate_keeps_the_rest_of_what_httpx_says() -> None:
+    (cert,) = tls.certificates([_httpx(
+        "a.example.com", subject_org=["Shop Ltd"], issuer_org=["Let's Encrypt"], cipher="TLS_AES_256_GCM_SHA384",
+        serial="62:BA", not_before="2026-09-01T00:00:00Z", fingerprint_hash={"sha1": "f656", "sha256": "f16f"},
+    )])
+    assert (cert.organization, cert.issuer_organization) == ("Shop Ltd", "Let's Encrypt")
+    assert (cert.cipher, cert.serial) == ("TLS_AES_256_GCM_SHA384", "62:BA")
+    assert cert.fingerprints == (("sha1", "f656"), ("sha256", "f16f"))
+    assert cert.not_before == datetime(2026, 9, 1, tzinfo=timezone.utc)
+
+
 def test_healthy_certificate_has_no_findings() -> None:
     assert _findings_for(_httpx("ok.example.com", days=120)) == []
 
@@ -58,7 +69,7 @@ def test_expiry_countdown_escalates() -> None:
 def test_expired_by_date_or_by_httpx_flag() -> None:
     by_date = _findings_for(_httpx("old.example.com", days=-5))
     assert _ids(by_date) == {"tls-cert-expired": "high"}
-    assert by_date[0].name == "TLS certificate expired 5 day(s) ago"
+    assert by_date[0].name == "TLS certificate expired 5 days ago"
     assert _ids(_findings_for(_httpx("old.example.com", days=None, expired=True))) == {"tls-cert-expired": "high"}
 
 

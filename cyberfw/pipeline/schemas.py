@@ -101,15 +101,21 @@ class ToolRecord(BaseModel):
 
 # -- Subfinder -----------------------------------------------------------------
 class SubfinderResult(ToolRecord):
-    """Passive subdomain discovery: ``{"host", "source", "input"}``."""
+    """Passive subdomain discovery: ``{"host", "sources", "input"}``.
+
+    ``sources`` is every passive source that knows the name (``-collect-sources``);
+    ``source`` is the same as one string, and all an older record has.
+    """
 
     host: str = Field(default="", validation_alias="host")
     source: str = ""
+    sources: ExtraTexts = Field(default_factory=list)
 
     @classmethod
     def from_json(cls, tool: str, text: str, lineno: int) -> SubfinderResult:
         rec = cast("SubfinderResult", super().from_json(tool, text, lineno))
         rec.target = rec.model_dump().get("host", "")
+        rec.source = rec.source or ", ".join(rec.sources)
         rec.kind = "host"
         return rec
 
@@ -308,6 +314,8 @@ class GowitnessResult(ToolRecord):
 
     gowitness v3 names the image ``file_name`` and the HTTP status
     ``response_code``; the v2-era ``filename`` / ``status_code`` are still read.
+    The rest of the visit (technologies, cookies, console, the requests the page
+    made) stays in ``raw``, where the report reads it.
     """
 
     url: str = ""
@@ -359,6 +367,17 @@ class NmapResult(ToolRecord):
     tunnel: str = ""
     #: The products nmap recognised, as CPE names (``cpe:/a:openbsd:openssh:8.9p1``).
     cpe: list[str] = Field(default_factory=list)
+    devicetype: str = ""
+    #: ``open`` or ``open|filtered``, and what the verdict rests on (``syn-ack``).
+    state: str = ""
+    reason: str = ""
+    #: The reverse DNS name of the address.
+    ptr: str = ""
+    #: What each NSE script printed about the port; nmap runs them only when asked to
+    #: (``interactive_input: {-sC: ""}`` in ``registry.yaml``).
+    scripts: dict[str, str] = Field(default_factory=dict)
+    #: nmap's fingerprint of a service it did not recognise: the raw answers it got.
+    fingerprint: str = ""
     #: ``ssh OpenSSH 8.9p1`` — the one-line detail the record tables surface.
     service_detail: str = ""
 
@@ -379,6 +398,10 @@ class VirusTotalResult(ToolRecord):
     reputation: int = 0
     categories: list[str] = Field(default_factory=list)
     permalink: str = ""
+    #: The engines that flagged the target, with their verdicts: ``Fortinet (malware)``.
+    flagged_by: ExtraTexts = Field(default_factory=list)
+    #: What else VirusTotal knows: registrar, creation date, network, owner, country, tags.
+    facts: ExtraMapping = Field(default_factory=dict)
 
     @classmethod
     def from_json(cls, tool: str, text: str, lineno: int) -> VirusTotalResult:

@@ -94,7 +94,7 @@ def test_mail_reports_the_verdict_and_the_worst_finding(seen: Recorder, monkeypa
 
     start, done = seen.steps
     assert start == StepEvent("start", "mail", subject="example.com")
-    assert done.summary == MailSummary("example.com", "spoofable", "No DMARC record — the domain can be spoofed")
+    assert done.summary == MailSummary("example.com", "spoofable", "No DMARC record: the domain can be spoofed")
     assert [record.kind for record in result.records][0] == "mail"
 
 
@@ -130,7 +130,7 @@ def test_takeover_reports_progress_findings_and_notes(seen: Recorder, monkeypatc
         progress(1)
         finding = PostureFinding.make(
             takeover.TOOL, "subdomain-takeover", "https://blog.example.com",
-            name="Subdomain takeover possible — GitHub Pages", severity="high",
+            name="Subdomain takeover possible: GitHub Pages", severity="high",
             description="blog.example.com → user.github.io, unclaimed", remediation="remove the record",
         )
         return [finding], ["DNS for x.example.com timed out"]

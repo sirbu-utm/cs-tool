@@ -2084,7 +2084,7 @@ class TestPostureChecks:
             seen.append(hosts)
             finding = PostureFinding.make(
                 takeover.TOOL, "subdomain-takeover", "https://blog.example.com",
-                name="Subdomain takeover possible — GitHub Pages", severity="high",
+                name="Subdomain takeover possible: GitHub Pages", severity="high",
                 description="blog.example.com → user.github.io, unclaimed", remediation="remove the record",
             )
             return [finding], []

@@ -165,7 +165,7 @@ def test_a_target_and_a_list_are_both_scanned(settings: Settings) -> None:
 
     script = settings.tools_dir / "subfinder"
     script.write_text(
-        '#!/usr/bin/env bash\nfor host in $(tr -d "\\r" < "$4"); do printf \'{"host": "%s"}\\n\' "$host"; done\n',
+        '#!/usr/bin/env bash\nfor host in $(tr -d "\\r" < "${!#}"); do printf \'{"host": "%s"}\\n\' "$host"; done\n',
         encoding="utf-8", newline="\n",
     )
     script.chmod(0o755)

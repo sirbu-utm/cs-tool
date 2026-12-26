@@ -17,7 +17,7 @@ MANIFESTS = {
     "subfinder": """
 contract: 1
 install: {repo: projectdiscovery/subfinder, asset_patterns: ["subfinder_*_linux_amd64.zip"]}
-command: ["-silent", "-json"]
+command: ["-silent", "-json", "-collect-sources"]
 target: ["-d", "{target}"]
 list: ["-dL", "{input_file}"]
 inputs: host
@@ -26,7 +26,7 @@ record: {kind: host, target: host}
     "httpx": """
 contract: 1
 install: {repo: projectdiscovery/httpx, asset_patterns: ["httpx_*_linux_amd64.zip"]}
-command: ["-silent", "-json", "-tls-grab", "-extract-fqdn"]
+command: ["-silent", "-json", "-tls-grab", "-extract-fqdn", "-include-response-header"]
 target: ["-u", "{target}"]
 list: ["-l", "{input_file}"]
 rate: ["-rate-limit", "{rate}"]

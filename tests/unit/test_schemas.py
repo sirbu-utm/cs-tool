@@ -128,6 +128,11 @@ class TestValidation:
         assert isinstance(rec, GowitnessResult)
         assert (rec.filename, rec.status_code, rec.kind) == ("https-a.com.jpeg", 302, "screenshot")
 
+    def test_subfinder_keeps_every_source(self) -> None:
+        rec = validate_record("subfinder", _line({"host": "a.example.com", "sources": ["crtsh", "anubis"]}), 1)
+        assert isinstance(rec, SubfinderResult)
+        assert (rec.sources, rec.source) == (["crtsh", "anubis"], "crtsh, anubis")
+
     def test_gowitness_legacy_names_still_read(self) -> None:
         rec = validate_record("gowitness", _line({"url": "https://a.com", "filename": "a.png", "status_code": 200}), 1)
         assert isinstance(rec, GowitnessResult)

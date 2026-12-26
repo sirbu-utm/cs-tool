@@ -208,7 +208,7 @@ def assess(
             "Publish one TXT record `v=spf1 <your senders> -all` (`v=spf1 -all` if the "
             "domain sends no mail).")
     elif len(spf) > 1:
-        add("mail-spf-multiple", "medium", "Several SPF records — SPF fails for every message",
+        add("mail-spf-multiple", "medium", "Several SPF records: SPF fails for every message",
             f"{domain} publishes {len(spf)} SPF records. Receivers then treat SPF as a "
             "permanent error and every message fails it, legitimate mail included.",
             "Merge them into a single `v=spf1` record.")
@@ -219,7 +219,7 @@ def assess(
             "Replace `+all` with `-all` (or `~all`) and list your real senders.")
     elif spf_policy in ("?all", ""):
         add("mail-spf-weak", "low", "SPF does not reject unauthorised senders",
-            f"{domain}'s SPF record ends in `{spf_policy or 'nothing'}` — mail from servers "
+            f"{domain}'s SPF record ends in `{spf_policy or 'nothing'}`: mail from servers "
             "it does not list is not marked as failing.",
             "End the record with `-all` (or `~all`).")
 
@@ -240,20 +240,20 @@ def assess(
         pct = 100
 
     if not dmarc:
-        add("mail-dmarc-missing", "medium", "No DMARC record — the domain can be spoofed",
+        add("mail-dmarc-missing", "medium", "No DMARC record: the domain can be spoofed",
             f"There is no DMARC record for {domain}, so receivers get no instruction to "
             f"reject mail that forges it: phishing can arrive 'from' this domain.{lockdown}",
             f"Publish a TXT record at `_dmarc.{domain}`: start with `v=DMARC1; p=none; "
             "rua=mailto:<reports address>` to see who sends as you, then move to "
             "`p=quarantine` and `p=reject`.")
     elif not valid:
-        add("mail-dmarc-invalid", "medium", "DMARC record is unusable — the domain can be spoofed",
+        add("mail-dmarc-invalid", "medium", "DMARC record is unusable: the domain can be spoofed",
             f"_dmarc.{dmarc_domain} holds {len(dmarc)} DMARC records or a malformed one, so "
             "receivers ignore DMARC for it altogether.",
             f"Keep exactly one TXT record at `_dmarc.{dmarc_domain}`, starting `v=DMARC1; p=`.")
     elif effective == "none":
         source = f" (inherited from {dmarc_domain})" if inherited else ""
-        add("mail-dmarc-none", "medium", "DMARC policy is p=none — spoofed mail is still delivered",
+        add("mail-dmarc-none", "medium", "DMARC policy is p=none: spoofed mail is still delivered",
             f"{domain}'s DMARC policy{source} is `none`: receivers only report forged mail "
             f"and still deliver it.{lockdown}",
             "Once the aggregate reports show all legitimate mail passing, move to "

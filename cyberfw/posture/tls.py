@@ -65,6 +65,13 @@ class Cert:
     self_signed: bool
     mismatched: bool
     wildcard: bool
+    not_before: datetime | None = None
+    organization: str = ""
+    issuer_organization: str = ""
+    cipher: str = ""
+    serial: str = ""
+    #: ``(algorithm, digest)`` pairs.
+    fingerprints: tuple[tuple[str, str], ...] = ()
 
     def days_left(self, now: datetime) -> int | None:
         """Whole days until expiry (negative once expired); ``None`` if unknown."""
@@ -95,8 +102,14 @@ def _parse_time(value: object) -> datetime | None:
     return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
 
+def _names(value: object) -> str:
+    """httpx prints an organization as a list of names."""
+    return ", ".join(str(item) for item in value) if isinstance(value, list) else str(value or "")
+
+
 def _cert(record: HttpxResult, tls: dict[str, object]) -> Cert:
     sans = tls.get("subject_an")
+    prints = tls.get("fingerprint_hash")
     issuer = tls.get("issuer_cn") or tls.get("issuer_dn") or ""
     return Cert(
         url=record.url or record.target,
@@ -111,6 +124,12 @@ def _cert(record: HttpxResult, tls: dict[str, object]) -> Cert:
         self_signed=tls.get("self_signed") is True,
         mismatched=tls.get("mismatched") is True,
         wildcard=tls.get("wildcard_certificate") is True,
+        not_before=_parse_time(tls.get("not_before")),
+        organization=_names(tls.get("subject_org")),
+        issuer_organization=_names(tls.get("issuer_org")),
+        cipher=str(tls.get("cipher") or ""),
+        serial=str(tls.get("serial") or ""),
+        fingerprints=tuple((str(k), str(v)) for k, v in prints.items()) if isinstance(prints, dict) else (),
     )
 
 
@@ -143,7 +162,7 @@ def _problems(cert: Cert, now: datetime) -> Iterator[tuple[str, str, str, str, s
         "provider's auto-renew), with an alert well before the expiry date."
     )
     if cert.is_expired(now):
-        ago = f" {-days} day(s) ago" if days is not None and days < 0 else ""
+        ago = f" {-days} day{'' if days == -1 else 's'} ago" if days is not None and days < 0 else ""
         yield (
             "tls-cert-expired", "high", f"TLS certificate expired{ago}",
             f"The certificate for {cert.host}{issuer} expired{until}. Browsers block the "
@@ -172,7 +191,7 @@ def _problems(cert: Cert, now: datetime) -> Iterator[tuple[str, str, str, str, s
             f"{cert.host} serves a certificate for {names}. Browsers show a warning; on a "
             "forgotten subdomain a mismatch can also mean the name points at a service you "
             "no longer control.",
-            "Serve a certificate that covers this name — or remove the DNS record if the "
+            "Serve a certificate that covers this name, or remove the DNS record if the "
             "host is no longer in use.",
         )
     if cert.old_protocol:

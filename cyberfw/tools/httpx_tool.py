@@ -17,9 +17,11 @@ class HttpxTool(BaseTool):
         # expired/self-signed/mismatched) to the same probe — no second
         # connection — which cyberfw.posture.tls turns into certificate health.
         # -extract-fqdn lists the hostnames the page and its CSP mention, from
-        # the same response too (see cyberfw.posture.surface).
+        # the same response too (see cyberfw.posture.surface), and
+        # -include-response-header prints its headers.
         cmd: list[str] = [
-            str(self.binary), "-silent", "-json", "-tls-grab", "-extract-fqdn", *self.static_flags()
+            str(self.binary), "-silent", "-json", "-tls-grab", "-extract-fqdn",
+            "-include-response-header", *self.static_flags(),
         ]
         cmd += self.rate_args(ctx)  # httpx: -rate-limit
         if ctx.target:

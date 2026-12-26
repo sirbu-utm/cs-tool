@@ -17,7 +17,8 @@ class SubfinderTool(BaseTool):
     def build_cmd(self, ctx: ToolContext) -> list[str]:
         assert self.spec.name == "subfinder"
         # subfinder's JSONL flag is -json/-oJ, NOT -jsonl (that errors out).
-        cmd: list[str] = [str(self.binary), "-silent", "-json", *self.static_flags()]
+        # -collect-sources names every passive source that knows a host, not the first one.
+        cmd: list[str] = [str(self.binary), "-silent", "-json", "-collect-sources", *self.static_flags()]
         if ctx.target:
             cmd += ["-d", _apex(ctx.target)]
         elif ctx.input_file:

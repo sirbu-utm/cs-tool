@@ -187,12 +187,12 @@ def _match(targets: list[str]) -> tuple[Service | None, str]:
 def _finding(hit: _Hit) -> PostureFinding:
     return PostureFinding.make(
         TOOL, "subdomain-takeover", f"https://{hit.host}",
-        name=f"Subdomain takeover possible — {hit.service.name}",
+        name=f"Subdomain takeover possible: {hit.service.name}",
         severity="high",
         description=(
             f"{hit.host} still points (CNAME) at {hit.target} on {hit.service.name}, but "
             f"{hit.evidence}. An attacker can register that resource and serve their own "
-            f"content on {hit.host} — phishing under your name, cookie theft and bypass of "
+            f"content on {hit.host}: phishing under your name, cookie theft and bypass of "
             "same-site protections."
         ),
         remediation=hit.service.remediation,

@@ -596,46 +596,56 @@ directory either stays (with the reports) or is deleted — see "Save or not":
 - the HTML report (see below);
 - the JSONL context files of the pipeline stages.
 
-`report.html` is an interactive dashboard of the run that opens from the file
-without internet (CSS, JS and SVG are embedded; only gowitness screenshots from
-`screenshots/` next to the report are loaded from outside):
+`report.html` is a document that opens from the file without internet (the style
+sheet and scripts are embedded; only gowitness screenshots from `screenshots/`
+next to the report are loaded from outside). It says what was scanned and what
+came of it in a few sentences, counts the problems by severity, lists what to fix
+first (by CISA KEV, EPSS and Exploit-DB), and goes on in numbered sections. A
+section with nothing to say is left out:
 
-- **header** — the seed target, the run status, the pipeline, time and
-  duration, a radar with "blips" of the found hosts (the color is the worst
-  finding on the host);
-- **Overview** — tiles with the key numbers (records, stages, hosts, live web
-  services, open ports, findings, new since the last scan, exploited CVEs,
-  certificates, mail spoofing, secrets, screenshots), a severity donut chart,
-  records per tool and the distribution of HTTP codes;
-- **Changes** — what changed since the previous run on the same target (see
-  "What changed since the last scan"), if there is such a run;
-- **Pipeline** — the stage graph (following `input_from`): a failed stage is
-  red, a skipped one dashed, data packets "run" along live links; below it a
-  table of stages with errors;
-- **Hosts** — a summary per host: HTTP code and title, ports, findings by
-  severity, fuzz and screenshots, VirusTotal reputation (if the run used it);
-  the riskiest hosts first;
-- **Findings** — the "Fix first" panel (what to fix first according to
-  CISA KEV / EPSS / Exploit-DB), cards of nuclei vulnerabilities and cyberfw
-  checks (critical / high / medium, low ones collapsed) with CVE, CVSS, tags and
-  a "Fix:" line with a recommendation, and gitleaks secrets;
-- **TLS certificates** — an inventory of certificates: days until expiry,
-  issuer, protocol version, flags (untrusted, wrong host, wildcard);
-- **Email** — whether mail can be spoofed on behalf of the seed domain: the
-  verdict and the MX, SPF and DMARC it is based on;
-- **Screenshots** — a gallery with full-size view;
-- **Records** — all records with search, a tool filter and sorting by column
-  (large tables are shown in portions of 500).
+- **Changes since the last scan**: what changed since the previous run on the same
+  target (see "What changed since the last scan");
+- **Findings**: problems from critical to low, one entry per check with every place
+  it matched. An entry has the description, impact, how to fix it, CVE, CWE, CVSS,
+  references, the values nuclei extracted, and the request and response that
+  reproduce it;
+- **Secrets in files**: what gitleaks found, with the file, line and commit;
+- **Hosts**: a row per host, the riskiest first. An open row has everything the tools
+  found out about it: addresses, aliases, the CDN or WAF in front, which sources know
+  the name, open ports with services and versions, web pages with their technologies
+  and response headers, what a browser saw there (cookies, console messages, requests
+  to other hosts), the certificate, findings, paths found by ffuf, reputation. Hosts
+  known by name only are listed below the table;
+- **Observations**: what nuclei noted that is not a problem by itself (technologies,
+  missing headers, DNS records), with the values and evidence;
+- **Certificates**, **Email**, **Reputation**, **Screenshots**, **Muted findings**;
+- **How the scan ran**: the stages, what each read, its limits, records and errors, the
+  tool versions, hosts left out of scope;
+- **All records**: every record with every field its tool printed, with a filter and
+  sorting. Tables over 500 rows are shown in portions.
 
-Dark and light themes are switched with a button in the navigation (by default
-as in the system); printing uses the light one. Animations follow the system
-"reduce motion" setting, and without JavaScript the report is shown in full,
-just without animations and filters. Everything that came from scanning (page
-titles, URLs, template names) is escaped, and the Content-Security-Policy allows
-only the report's own scripts to run.
+A response longer than 4,000 characters is cut in HTML, with a note; `report.json`
+keeps it whole. The values of cookies set in the browser are left out.
 
-Both reports start with a provenance block (`run` in JSON, the "Run" table in
-HTML): the pipeline name, the seed target, the session, the platform
+The page follows the system's light or dark theme, and a button switches it;
+printing uses the light one and opens every row. Without JavaScript the report is
+complete, just without the filter. Everything that came from scanning (page titles,
+URLs, responses) is escaped, and the Content-Security-Policy allows only the
+report's own scripts to run.
+
+More flags give the report more to show. For example, nmap runs its default scripts
+(SSH host keys, page titles, SMB details) when `registry.yaml` says so; it is off by
+default, because the scripts send requests of their own:
+
+```yaml
+nmap:
+  source: local
+  binary: nmap
+  interactive_input: {-sC: ""}
+```
+
+Both reports carry a provenance block (`run` in JSON, the "This scan" table and
+"How the scan ran" in HTML): the pipeline name, the seed target, the session, the platform
 (`windows/amd64`), the start time (UTC) and duration, the tool versions from
 the install records `tools_bin/.<tool>.install.json` and the cyberfw version.
 Without it a finding cannot be reproduced or tied to a scanner release.
@@ -716,8 +726,8 @@ Since 2026-10-05 14:02 UTC (pipeline-recon-to-vuln-20261005-170200): 1 new findi
 It compares new and gone findings, subdomains, web services, ports, ffuf paths
 and secrets; a finding that entered CISA KEV since last time; a changed HTTP
 code; renewed certificates; the mail verdict; VirusTotal flags. In the reports
-this is the **Changes** section and the "new since last scan" tile in HTML, and
-the `changes` block in `report.json`.
+this is a section and a sentence at the top in HTML, and the `changes` block in
+`report.json`.
 
 Absence counts only where the tool that should have found it ran in **both**
 runs: if nuclei failed this time, its findings did not "disappear", and if the
@@ -821,10 +831,10 @@ optionally a target (`--target` — fnmatch on the finding's host and URL), a
 reason (`false_positive` / `accepted_risk` / `wont_fix` / `other`), a note and
 an expiry date. A muted finding:
 
-- is shown in the report in a collapsed "muted" block with its reason, not as a
-  card;
-- does not get into "Fix first", the severity ring or the findings tile (but
-  stays in the records table and on the host map — the inventory is complete);
+- is shown in the report in a section of its own with its reason, not among the
+  findings;
+- does not get into "What to fix first" or the counts (but stays in the records
+  table and on its host: the inventory is complete);
 - does not count as "new" when compared with the previous run.
 
 The exception: if a muted vulnerability entered CISA KEV since last time, it is

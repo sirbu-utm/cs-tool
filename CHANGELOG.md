@@ -24,8 +24,26 @@ the section gets a number and a date, and a GitHub release publishes it to PyPI.
   redirect location, content type; nuclei — extracted results, matcher name, protocol,
   IP, the curl command; nmap — CPE, extra info, OS type, TLS tunnel, IP; ffuf — the word,
   words/lines, content type; gitleaks — line, author, date, fingerprint.
+- `report.html` shows everything the tools found out, not only vulnerabilities: a block
+  per host with its addresses, ports, services, pages, response headers, browser visit,
+  certificate and paths; what nuclei noted, with the values it read; the request and
+  response behind each finding; and every field of every record.
+- More of what the tools already know is kept, with no new requests to the target:
+  subfinder names every source of a host (`-collect-sources`), httpx prints the response
+  headers (`-include-response-header`), nmap keeps script output, the port's state and
+  the reverse DNS name, VirusTotal tells which engines flagged a target, its registrar,
+  registration date and network.
+
+### Changed
+- `report.html` is laid out as a document: a summary in words, numbered sections with a
+  table of contents, one entry per check with every place it matched. The tiles, charts,
+  pipeline graph and animations are gone.
 
 ### Fixed
+- gowitness screenshots never got into a report, and the stage ended with 0 records:
+  gowitness 3 prints only the URL to stdout. Its result is now read from the file it
+  writes, along with the cookies, console messages and requests of the page.
+- An open port nmap could not name was left out.
 - `./cstool` did not start from a clone on macOS and Linux ("start.sh: Permission
   denied"): `start.sh` was not marked executable in git.
 - RustScan did not install on macOS (Apple silicon and Intel) or on x64 Linux:
