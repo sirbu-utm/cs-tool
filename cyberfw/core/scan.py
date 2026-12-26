@@ -120,7 +120,8 @@ def _preflight(
     Returns ``(blocking, warnings, states)``. Blocking: a binary that cannot run,
     or a hard external requirement the adapter reports missing (gowitness without
     Chrome) — the stage could only fail. Warnings: a ``check_deps`` entry that is
-    not on PATH (RustScan's Nmap), which costs capability, not the run.
+    neither on PATH nor fetched by cyberfw (RustScan's Nmap), which costs capability,
+    not the run.
     """
     blocking: list[Blocker] = []
     warnings: list[str] = []
@@ -136,9 +137,10 @@ def _preflight(
         if requirement is not None:
             blocking.append(Blocker(node.stage, node.tool, requirement))
         for dep in manager.spec(node.tool).check_deps:
-            if shutil.which(dep) is None:
+            if shutil.which(dep) is None and manager.portable_binary(dep) is None:
                 warnings.append(
-                    f"{node.tool} works best with `{dep}`, which is not on PATH — {dependency_hint(dep)}"
+                    f"{node.tool} works best with `{dep}`, which is not on PATH — "
+                    f"{dependency_hint(dep, fetchable=manager.fetchable(dep))}"
                 )
     return blocking, warnings, states
 

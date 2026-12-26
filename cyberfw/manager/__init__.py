@@ -41,6 +41,7 @@ from cyberfw.manager.lock import (
     write_lock,
 )
 from cyberfw.manager.platform_map import Mapping, asset_patterns, get_target
+from cyberfw.manager.portable import PortableBuild, portable_build, require_runtime
 from cyberfw.manager.registry import ToolRegistry, ToolSpec, load_registry
 from cyberfw.manager.verify import ensure_binary, find_in_path
 
@@ -240,8 +241,9 @@ class ToolManager:
     def binary_path(self, name: str) -> Path:
         """Return the binary path for ``name`` or raise ``ToolNotFoundError``.
 
-        A ``source: local`` tool is resolved from its configured ``path`` or
-        from PATH (it is never downloaded); a github tool from ``tools_dir``.
+        A ``source: local`` tool is resolved from its configured ``path``, else from
+        PATH, else from its portable build in ``tools_dir`` (:meth:`portable`); a
+        github tool from ``tools_dir``.
         A relative configured ``path`` is resolved against ``settings.root_dir``.
         """
         spec = self.spec(name)
@@ -256,10 +258,43 @@ class ToolManager:
             found = find_in_path(spec.binary or name)
             if found:
                 return Path(found)
+            if self.portable(name) is not None:
+                tool_dir = self.settings.tools_dir / name
+                if tool_dir.is_dir():
+                    return ensure_binary(tool_dir, name, spec.binary)
+                raise ToolNotFoundError(
+                    f"{name} is not installed — run `cyberfw init {name}` to fetch its portable build"
+                )
             raise ToolNotFoundError(
                 f"{name} is a local tool and is not on PATH — install it with your package manager (apt/brew/winget)"
             )
         return ensure_binary(self.settings.tools_dir, name, spec.binary)
+
+    def portable(self, name: str) -> PortableBuild | None:
+        """The portable build cyberfw can fetch for a ``source: local`` tool on this
+        platform; ``None`` without one, for a tool with its own ``path``, and for any other tool."""
+        spec = self.registry.get(name)
+        if spec is None or not spec.is_local or spec.path:
+            return None
+        return portable_build(spec.binary or name, self.mapping)
+
+    def portable_binary(self, name: str) -> Path | None:
+        """The executable of ``name``'s portable build in ``tools_dir``, or ``None``."""
+        tool_dir = self.settings.tools_dir / name
+        if self.portable(name) is None or not tool_dir.is_dir():
+            return None
+        try:
+            return ensure_binary(tool_dir, name, self.spec(name).binary)
+        except (CyberfwError, OSError):
+            return None
+
+    def fetchable(self, name: str) -> bool:
+        """True when cyberfw installs ``name`` itself: a github tool, or a local one
+        with a portable build here and no copy on PATH (that copy would be the one used)."""
+        spec = self.registry.get(name)
+        if spec is None:
+            return False
+        return not spec.is_local or (self.portable(name) is not None and find_in_path(spec.binary or name) is None)
 
     def install_state(self, name: str) -> dict[str, str] | None:
         """Return the recorded install metadata (binary/version/os/arch) or ``None``."""
@@ -271,6 +306,14 @@ class ToolManager:
         except (OSError, ValueError):
             return None
         return state if isinstance(state, dict) else None
+
+    def installed_version(self, name: str) -> str | None:
+        """The version recorded for the copy in use. ``None`` when unknown: not installed by
+        cyberfw, or a local tool found on PATH, whatever portable copy lies in ``tools_dir``."""
+        spec = self.registry.get(name)
+        if spec is not None and spec.is_local and not self.fetchable(name):
+            return None
+        return (self.install_state(name) or {}).get("version")
 
     def is_installed(self, name: str) -> bool:
         """Return true when the tool is available to run.
@@ -304,25 +347,34 @@ class ToolManager:
         and no network is touched — when the locked version is already installed
         from the locked archive (the install state records both). A pre-lock
         install has no recorded hash, so it is re-downloaded once and verified.
-        ``force`` re-downloads (and re-verifies) regardless.
+        ``force`` re-downloads (and re-verifies) regardless. A local tool with a
+        portable build is pinned by that build instead of the lock.
         """
         spec = self.registry.require(name)
-        if spec.is_local:
+        build = self.portable(name)
+        if build is not None:
+            require_runtime(name)
+            version, asset, pinned_in = build.version, build.asset, "cyberfw"
+            current = self.portable_binary(name)
+        elif spec.is_local:
             raise CyberfwError(
                 f"{name} is a local tool — install it with your package manager (apt/brew/winget), not via cyberfw"
             )
-        entry = self.locked(name)
-        asset = entry.assets.get(self.mapping.label)
-        if asset is None:
-            raise DownloadError(f"{name} {entry.tag} has no locked asset for {self.mapping.label}")
+        else:
+            entry = self.locked(name)
+            locked = entry.assets.get(self.mapping.label)
+            if locked is None:
+                raise DownloadError(f"{name} {entry.tag} has no locked asset for {self.mapping.label}")
+            version, asset, pinned_in = entry.version, locked, LOCK_NAME
+            current = self.binary_path(name) if self.is_installed(name) else None
         state = None if force else self.install_state(name)
         if (
             state is not None
-            and state.get("version") == entry.version
+            and state.get("version") == version
             and state.get("sha256") == asset.sha256
-            and self.is_installed(name)
+            and current is not None
         ):
-            return InstallResult(spec, self.binary_path(name), entry.version, up_to_date=True)
+            return InstallResult(spec, current, version, up_to_date=True)
 
         state_path = self.settings.tools_dir / f".{name}.install.json"
         installer = ToolInstaller(
@@ -331,7 +383,7 @@ class ToolManager:
             self.mapping,
             max_archive_size=self.settings.max_archive_size,
         )
-        result = installer.install_locked(spec, entry.version, asset)
+        result = installer.install_locked(spec, version, asset, pinned_in=pinned_in)
         _write_state(
             state_path,
             {
@@ -345,9 +397,9 @@ class ToolManager:
         return result
 
     def install_all(self) -> list[InstallResult]:
-        """Install every downloadable (github) tool in name order; local tools
-        are the user's to install and are skipped."""
-        return [self.install(name) for name in self.registry.names() if not self.spec(name).is_local]
+        """Install every tool cyberfw can fetch, in name order (:meth:`fetchable`);
+        the other local tools are the user's to install and are skipped."""
+        return [self.install(name) for name in self.registry.names() if self.fetchable(name)]
 
     def install_chromium(self, *, force: bool = False) -> ChromiumInstallResult:
         """Download the portable Chromium gowitness needs into ``tools_bin/``.

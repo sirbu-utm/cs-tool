@@ -164,7 +164,13 @@ def _checked_session(session: str) -> str:
 
 
 def _tool_version(manager: ToolManager, name: str) -> str:
-    return str((manager.install_state(name) or {}).get("version", ""))
+    return manager.installed_version(name) or ""
+
+
+def _tool_source(manager: ToolManager, name: str) -> str:
+    """Where ``name`` comes from: its repository, the site of its portable build, or ``local``."""
+    build = manager.portable(name) if manager.fetchable(name) else None
+    return manager.spec(name).repo or (build.site if build is not None else "local")
 
 
 def _tool_states(manager: ToolManager, tools_dir: Path) -> list[str]:

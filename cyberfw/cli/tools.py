@@ -15,7 +15,7 @@ from rich.text import Text
 
 from cyberfw import motion
 from cyberfw.cli.app import app
-from cyberfw.cli.common import VerboseOption, _after_live, _bootstrap, _live_fps
+from cyberfw.cli.common import VerboseOption, _after_live, _bootstrap, _live_fps, _tool_source
 from cyberfw.cli.views import _status_view, _tool_rows
 from cyberfw.config import Settings
 from cyberfw.core.workspace import is_packaged
@@ -56,16 +56,17 @@ def _ensure_tools() -> None:
         missing = [
             name
             for name in manager.registry.names()
-            if not manager.is_installed(name) and not manager.spec(name).is_local
+            if not manager.is_installed(name) and manager.fetchable(name)
         ]
         if not missing:
             return
         console.print(f"[info]Preparing {len(missing)} tool(s) automatically...[/info]")
         for name in missing:
-            console.print(f"[info]fetching[/info] {name} ({manager.spec(name).repo}) ...")
+            source = _tool_source(manager, name)
+            console.print(f"[info]fetching[/info] {name} ({source}) ...")
             try:
                 with motion.Activity(console, f"Fetching {name}", animate=settings.animations,
-                                     detail=manager.spec(name).repo):
+                                     detail=source):
                     result = manager.install(name)
             except CyberfwError as exc:
                 console.print(f"[err]  failed {name}:[/err] {escape(str(exc))}")
@@ -106,6 +107,9 @@ def init_cmd(
     portable Chromium (Chrome for Testing) is downloaded too, so the screenshot
     stage works without a system browser. Skip it with ``--no-chromium``.
 
+    On Windows nmap is installed too, from nmap.org's portable build, unless one is
+    already on PATH.
+
     ``-v/--verbose`` traces each release resolution, download and extraction.
     """
     settings, manager = _bootstrap(verbose=verbose)
@@ -116,13 +120,15 @@ def init_cmd(
         )
 
     requested = tools or manager.registry.names()
-    # A local tool (source: local) is the user's to install — never downloaded.
-    for name in [n for n in requested if manager.spec(n).is_local]:
-        console.print(
-            f"[muted]{name} is a local tool — install it with your package manager "
-            "(apt/brew/winget); skipping.[/muted]"
-        )
-    targets = [n for n in requested if not manager.spec(n).is_local]
+    # A local tool (source: local) is the user's to install, unless cyberfw has a
+    # portable build of it for this platform and PATH has no copy.
+    for name in [n for n in requested if manager.spec(n).is_local and not manager.fetchable(n)]:
+        if manager.is_installed(name):
+            note = f"{name} is a local tool, found at {manager.binary_path(name)}"
+        else:
+            note = f"{name} is a local tool — install it with your package manager (apt/brew/winget)"
+        console.print(f"[muted]{escape(note)}; skipping.[/muted]")
+    targets = [n for n in requested if manager.fetchable(n)]
     lock_existed = manager.lock_path.exists()
     locked_tags = _locked_tags(manager)
     console.print(
@@ -138,9 +144,9 @@ def init_cmd(
         # progress line; the last frame is the table alone (all a pipe sees).
         with Live(progress, console=console, refresh_per_second=_live_fps(settings), transient=False) as live:
             for name in targets:
-                spec = manager.spec(name)
-                wanted = locked_tags.get(name, "not locked yet")
-                progress.update(f"[info]checking[/info] {name} ({spec.repo}, {wanted}) ...")
+                build = manager.portable(name)
+                wanted = build.version if build is not None else locked_tags.get(name, "not locked yet")
+                progress.update(f"[info]checking[/info] {name} ({_tool_source(manager, name)}, {wanted}) ...")
                 try:
                     result = manager.install(name, force=force)
                 except CyberfwError as exc:
@@ -396,6 +402,7 @@ def status_cmd(verbose: VerboseOption = False) -> None:
         rows = _tool_rows(manager, settings.tools_dir)
         states = [row.state for row in rows]
         platform = manager.mapping.label
+        portable = manager.portable_binary("nmap")
         motion.play(
             console,
             lambda p: Masthead(states, platform, subtitle="status", progress=p),
@@ -403,7 +410,13 @@ def status_cmd(verbose: VerboseOption = False) -> None:
             animate=settings.animations,
         )
         console.print(
-            _status_view(rows, settings, chrome=_find_chrome(settings.tools_dir), plugins=manager.plugins)
+            _status_view(
+                rows,
+                settings,
+                chrome=_find_chrome(settings.tools_dir),
+                nmap=str(portable) if portable is not None else None,
+                plugins=manager.plugins,
+            )
         )
     finally:
         manager.close()

@@ -2258,8 +2258,15 @@ class TestLocalToolInCli:
         with (root / "registry.yaml").open("a", encoding="utf-8") as handle:
             handle.write("nmap:\n  source: local\n  binary: nmap\n")
 
-    def test_init_of_a_local_tool_skips_it_with_a_note(self, tmp_path: Path) -> None:
+    def test_init_of_a_local_tool_skips_it_with_a_note(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from cyberfw.manager.platform_map import Mapping
+
         self._add_nmap(tmp_path)
+        # Not Windows, where cyberfw fetches a portable nmap (tests/unit/test_portable.py).
+        monkeypatch.setattr("cyberfw.manager.get_target", lambda: Mapping("linux", "amd64"))
+        monkeypatch.setattr("cyberfw.manager.find_in_path", lambda cmd: None)
 
         res = runner.invoke(app, ["init", "nmap"])  # a local tool only → nothing to download
 

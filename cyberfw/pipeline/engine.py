@@ -60,8 +60,11 @@ _DEP_INSTALL_HINTS: dict[str, dict[str, str]] = {
 }
 
 
-def dependency_hint(dep: str) -> str:
-    """Return an install command for ``dep`` on the current platform."""
+def dependency_hint(dep: str, *, fetchable: bool = False) -> str:
+    """Return an install command for ``dep`` on the current platform: cyberfw's own when
+    it can fetch the tool (``fetchable``), else the package manager's."""
+    if fetchable:
+        return f"run `cyberfw init {dep}`"
     hints = _DEP_INSTALL_HINTS.get(dep)
     if not hints:
         return f"install `{dep}` and make sure it is on PATH"
@@ -216,12 +219,12 @@ class PipelineEngine:
     def build_tool(self, name: str) -> BaseTool:
         spec = self.tool_manager.spec(name)
         for dep in spec.check_deps if self.report_missing_deps else ():
-            if shutil.which(dep) is None:
+            if shutil.which(dep) is None and self.tool_manager.portable_binary(dep) is None:
                 LOG.warning(
                     "%s works best with `%s`, which was not found on PATH — %s.",
                     name,
                     dep,
-                    dependency_hint(dep),
+                    dependency_hint(dep, fetchable=self.tool_manager.fetchable(dep)),
                 )
         binary = self.tool_manager.binary_path(name)
         return self.tool_manager.adapter_for(name, binary)

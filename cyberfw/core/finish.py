@@ -46,7 +46,7 @@ def run_info(manager: ToolManager, *, name: str, seed: str | None, session_id: s
         seed=seed,
         session_id=session_id,
         platform=manager.mapping.label,
-        tool_versions={tool: (manager.install_state(tool) or {}).get("version") for tool in sorted(tools)},
+        tool_versions={tool: manager.installed_version(tool) for tool in sorted(tools)},
         tool_plugins={tool: origin for tool, origin in origins.items() if origin is not None},
     )
 

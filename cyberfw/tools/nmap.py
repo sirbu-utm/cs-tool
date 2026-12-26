@@ -3,8 +3,8 @@
 Meant to follow a port scanner (naabu / rustscan): it consumes the ``host:port``
 targets the port stage passes downstream and runs ``nmap -sV`` against exactly
 those ports, so the pipeline learns *what* is listening, not just that a port is
-open. nmap is a ``source: local`` tool — installed by the user (apt/brew/winget),
-not downloaded by the framework.
+open. nmap is a ``source: local`` tool: the one on PATH (apt/brew/winget) is used,
+and on Windows cyberfw fetches a portable build when there is none.
 
 nmap has no JSONL mode, so the adapter is ``buffered``: it asks nmap for XML on
 stdout (``-oX -``) and parses the whole document once in :meth:`parse_output`.

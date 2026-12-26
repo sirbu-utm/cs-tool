@@ -52,6 +52,13 @@ def _offline_dns(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(takeover, "doh", no_dns)
 
 
+@pytest.fixture(autouse=True)
+def _no_lock_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An install retries a rename Windows refuses; a test that refuses it for good
+    must not sit through the waits."""
+    monkeypatch.setattr("cyberfw.manager.installer._LOCK_WAITS", (0.0, 0.0))
+
+
 @pytest.fixture
 def prints_nothing(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Fail the test if the code under test writes to stdout.

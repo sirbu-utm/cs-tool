@@ -255,9 +255,13 @@ on the ports naabu found.
 
 ### Local tools (`source: local`)
 
-`nmap` is a **local** tool: the framework does not download it but takes it
-from `PATH` (the user installs it: `apt install nmap` / `brew install nmap` /
-`winget install Insecure.Nmap`). In `registry.yaml` it is an entry with
+`nmap` is a **local** tool: the framework takes it from `PATH`. On Linux and
+macOS the user installs it (`apt install nmap` / `brew install nmap`). On Windows,
+when `PATH` has no nmap, `cyberfw init` and the launcher fetch the portable build
+(7.92, the last one nmap.org publishes as a zip) into `tools_bin/nmap/` and check
+its SHA-256; no administrator rights are needed. Without Npcap it scans with
+ordinary TCP connections, which is enough for `-sV`. An nmap you install yourself
+and have on `PATH` always comes first. In `registry.yaml` it is an entry with
 `source: local`:
 
 ```yaml
@@ -267,9 +271,10 @@ nmap:
 ```
 
 This way any tool already installed (`masscan`, your own script) can be added
-to the registry without a GitHub release. `cyberfw init` skips such tools (the
-user installs them), and `cyberfw status` shows them as `ready` if the binary is
-found in `PATH`, otherwise `not installed`; the source column says `local`. A
+to the registry without a GitHub release. Apart from nmap on Windows, `cyberfw init`
+skips such tools (the user installs them), and `cyberfw status` shows them as `ready`
+if the binary is found in `PATH`, otherwise `not installed`; the source column says
+`local` (`nmap.org` for the portable nmap). A
 pipeline that needs a missing local tool does not start (code 2) until it is
 installed or the stage is removed.
 

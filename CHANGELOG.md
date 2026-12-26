@@ -7,6 +7,10 @@ the section gets a number and a date, and a GitHub release publishes it to PyPI.
 ## [Unreleased]
 
 ### Added
+- On Windows nmap installs by itself: with no nmap on `PATH`, `cyberfw init` and the
+  launcher fetch the portable 7.92 from nmap.org into `tools_bin/nmap/` and check its
+  SHA-256. No administrator rights are needed. On Linux and macOS it still comes from
+  the package manager.
 - Surface check: hosts under the seed that the scanned ones give away — names in their
   certificates, the Content-Security-Policy, links in the page, redirects, CNAMEs —
   and that no stage found are added to the result as `host` records (`tool: surface`,
@@ -18,6 +22,8 @@ the section gets a number and a date, and a GitHub release publishes it to PyPI.
   words/lines, content type; gitleaks — line, author, date, fingerprint.
 
 ### Fixed
+- On Windows an install failed with "Access is denied" when an antivirus or OneDrive
+  still held a file just unpacked. It now retries for about six seconds.
 - A pipeline that starts with naabu saw nothing behind the ports of an IP target:
   naabu prints `ip` without `host` there, so the next stages got `:443` instead of
   `192.0.2.1:443`, found nothing, and the run still ended as a success.

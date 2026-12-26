@@ -15,7 +15,7 @@ from rich.table import Table
 from rich.text import Text
 
 from cyberfw import motion, threatintel, vt
-from cyberfw.cli.common import _tool_states, _tool_version
+from cyberfw.cli.common import _tool_source, _tool_states, _tool_version
 from cyberfw.config import Settings
 from cyberfw.core.events import (
     MailSummary,
@@ -473,7 +473,7 @@ def _tool_rows(manager: ToolManager, tools_dir: Path, states: list[str] | None =
             name,
             _tool_version(manager, name),
             state,
-            manager.spec(name).repo or "local",
+            _tool_source(manager, name),
             (manager.plugins.origin(name) if manager.plugins is not None else None) or "built-in",
         )
         for name, state in zip(names, states, strict=True)
@@ -573,10 +573,16 @@ def _plugins_line(plugins: PluginSet | None) -> str:
 
 
 def _status_view(
-    rows: list[_ToolRow], settings: Settings, *, chrome: str | None, plugins: PluginSet | None = None
+    rows: list[_ToolRow],
+    settings: Settings,
+    *,
+    chrome: str | None,
+    nmap: str | None = None,
+    plugins: PluginSet | None = None,
 ) -> HudFrame:
     """``status`` as one panel: the tools (where they are looked for, and the plugins
-    by state), the external dependencies, the effective settings."""
+    by state), the external dependencies (``nmap``: cyberfw's own copy, used when PATH
+    has none), the effective settings."""
     tools_dir = Table.grid(padding=(0, 1), pad_edge=True, expand=True)
     tools_dir.add_column(style="muted", no_wrap=True)
     tools_dir.add_column(ratio=1)
@@ -589,7 +595,7 @@ def _status_view(
     deps.add_column("dependency", style="tool", no_wrap=True)
     deps.add_column("state", no_wrap=True)
     deps.add_column("detail", ratio=1)
-    deps.add_row(*_dep_row("nmap", shutil.which("nmap"), "rustscan (service/version detection)"))
+    deps.add_row(*_dep_row("nmap", shutil.which("nmap") or nmap, "rustscan (service/version detection)"))
     deps.add_row(*_dep_row("chrome/chromium", chrome, "gowitness (screenshots)"))
 
     def flag(value: bool, off: str = "off") -> Text:

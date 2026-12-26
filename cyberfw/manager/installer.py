@@ -15,11 +15,13 @@ of ``tools_bin/`` therefore only holds those directories plus the
 
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import os
 import shutil
 import stat
 import tarfile
+import time
 import uuid
 import zipfile
 import zlib
@@ -44,6 +46,9 @@ LOG = get_logger("manager.installer")
 #: Upper bound on what an archive may extract to; ``Settings.max_archive_size``
 #: overrides it (``CYBERFW_MAX_ARCHIVE_SIZE`` / ``config.local.yaml``).
 DEFAULT_MAX_ARCHIVE_SIZE = 512 * 1024 * 1024
+
+#: Seconds between tries to rename a directory Windows refuses to (about 6 s in all).
+_LOCK_WAITS = (0.1, 0.2, 0.4, 0.8, 1.6, 3.0)
 
 #: What the stdlib raises for a damaged or forged archive (bad CRC / size
 #: headers, truncated gzip stream, invalid DEFLATE data).
@@ -147,8 +152,11 @@ class ToolInstaller:
         self.max_archive_size = max_archive_size
 
     # -- public --------------------------------------------------------------
-    def install_locked(self, spec: ToolSpec, version: str, asset: LockedAsset) -> InstallResult:
-        """Install one platform's entry of a locked release, verified against the lock.
+    def install_locked(
+        self, spec: ToolSpec, version: str, asset: LockedAsset, *, pinned_in: str = "tools.lock"
+    ) -> InstallResult:
+        """Install one platform's entry of a locked release, verified against the lock
+        (``pinned_in`` names what holds the pin, for the mismatch error).
 
         The archive's SHA-256 must equal the lock's, and the archive must unpack —
         beside the installed version — to the tool's executable, before anything of
@@ -164,7 +172,7 @@ class ToolInstaller:
             actual = sha256_hex(archive_path)
             if actual != asset.sha256:
                 raise ChecksumError(
-                    f"SHA-256 mismatch for {asset.name}: tools.lock has {asset.sha256}, got {actual}"
+                    f"SHA-256 mismatch for {asset.name}: {pinned_in} has {asset.sha256}, got {actual}"
                 )
             self._clear_leftovers(spec)
             staging.mkdir()
@@ -260,17 +268,17 @@ class ToolInstaller:
         if tool_dir.exists():
             previous = tool_dir.with_name(f".{tool_dir.name}.previous-{uuid.uuid4().hex[:8]}")
             try:
-                tool_dir.rename(previous)
+                _rename_dir(tool_dir, previous)
             except OSError as exc:
                 raise DownloadError(
                     f"could not move the installed {tool_dir.name} aside: {exc}"
                 ) from exc
         try:
-            staging.rename(tool_dir)
+            _rename_dir(staging, tool_dir)
         except BaseException as exc:
             if previous is not None:
                 try:
-                    previous.rename(tool_dir)
+                    _rename_dir(previous, tool_dir)
                 except OSError as undo:
                     LOG.warning(
                         "%s: the installed version stays in %s (%s)", tool_dir.name, previous.name, undo
@@ -301,12 +309,15 @@ class ToolInstaller:
 
         A file Windows still holds open is parked under a ``.stale-*`` name (see
         :meth:`_unlink_or_park`), so it no longer shadows a binary of the same name;
-        ``rmtree`` then leaves it, and its directory, in place.
+        ``rmtree`` then leaves it, and its directory, in place. One that cannot even be
+        renamed stays too: these directories are leftovers, which the next install clears,
+        and failing here would hide why the install itself failed.
         """
         if path.is_dir():
             for item in list(path.rglob("*")):
                 if item.is_file():
-                    self._unlink_or_park(item)
+                    with contextlib.suppress(OSError):
+                        self._unlink_or_park(item)
             shutil.rmtree(path, ignore_errors=True)
         elif path.exists():
             self._unlink_or_park(path)
@@ -366,6 +377,22 @@ class ToolInstaller:
             return
         mode = binary.stat().st_mode | stat.S_IEXEC
         binary.chmod(mode)
+
+
+def _rename_dir(source: Path, target: Path) -> None:
+    """Rename a directory, waiting for Windows to let go of the files in it.
+
+    Windows refuses while any file inside is open, and an antivirus or OneDrive opens
+    each one just after it is unpacked. Elsewhere a refusal is final.
+    """
+    for wait in _LOCK_WAITS if os.name == "nt" else ():
+        try:
+            source.rename(target)
+            return
+        except PermissionError:
+            LOG.debug("%s: in use, trying again in %.1f s", source.name, wait)
+            time.sleep(wait)
+    source.rename(target)
 
 
 def _archive_kind(declared: str, name: str) -> str:
