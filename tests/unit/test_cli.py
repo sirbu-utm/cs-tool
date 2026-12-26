@@ -2843,6 +2843,18 @@ class TestCleanInterface:
         sh = (root / "start.sh").read_text(encoding="utf-8")
         assert "cyberfw.cli prepare" in sh and "exec uv run" in sh
 
+    @pytest.mark.parametrize("launcher", ["cstool", "start.sh"])
+    def test_the_unix_launchers_are_executable_in_git(self, launcher: str) -> None:
+        """cstool runs start.sh, so a clone needs both executable. Read from git: Windows
+        has no exec bit to show that one is missing."""
+        root = Path(__file__).resolve().parents[2]
+        if not (root / ".git").exists():
+            pytest.skip("not a git checkout")
+        listed = subprocess.run(
+            ["git", "ls-files", "--stage", launcher], cwd=root, capture_output=True, text=True, check=True
+        )
+        assert listed.stdout.startswith("100755 ")
+
 
 class TestLockCommand:
     def test_lock_creates_the_file_and_lists_the_tool(self, fake_github: object) -> None:

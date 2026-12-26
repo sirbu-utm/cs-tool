@@ -24,6 +24,8 @@ the section gets a number and a date, and a GitHub release publishes it to PyPI.
   words/lines, content type; gitleaks — line, author, date, fingerprint.
 
 ### Fixed
+- `./cstool` did not start from a clone on macOS and Linux ("start.sh: Permission
+  denied"): `start.sh` was not marked executable in git.
 - RustScan did not install on macOS (Apple silicon and Intel) or on x64 Linux:
   its release zip for these platforms holds a `tar.gz` with the binary, and
   only the outer layer was unpacked, so `cyberfw init` ended with "not
