@@ -1910,7 +1910,7 @@ class TestPreFlightExternalDependencies:
         with (tmp_path / "registry.yaml").open("a", encoding="utf-8") as handle:
             handle.write("  check_deps: [\"nmap\"]\n")
         self._pipeline_file(tmp_path, "ports", "nodes:\n  - tool: rustscan\n    stage: scan\n")
-        monkeypatch.setattr(cli.shutil, "which", lambda _dep: None)
+        monkeypatch.setattr(cli.shutil, "which", lambda *_args, **_kwargs: None)
 
         result = runner.invoke(app, ["pipeline", "ports", "-t", "example.com", "--no-report"])
 
@@ -1923,7 +1923,7 @@ class TestPreFlightExternalDependencies:
         stage starts, where the live region would bury it anyway."""
         self._needs_nmap(tmp_path)
         self._pipeline_file(tmp_path, "ports", "nodes:\n  - tool: rustscan\n    stage: scan\n")
-        monkeypatch.setattr("shutil.which", lambda _dep: None)
+        monkeypatch.setattr("shutil.which", lambda *_args, **_kwargs: None)
 
         result = runner.invoke(app, ["pipeline", "ports", "-t", "example.com", "--no-report"])
 
@@ -1933,7 +1933,7 @@ class TestPreFlightExternalDependencies:
     def test_a_single_run_still_hears_about_it(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """`run` has no pre-flight, so the engine's own warning is what tells the user."""
         self._needs_nmap(tmp_path)
-        monkeypatch.setattr("shutil.which", lambda _dep: None)
+        monkeypatch.setattr("shutil.which", lambda *_args, **_kwargs: None)
 
         result = runner.invoke(app, ["run", "rustscan", "-t", "example.com", "--no-save"])
 
@@ -1944,7 +1944,7 @@ class TestPreFlightExternalDependencies:
         with (tmp_path / "registry.yaml").open("a", encoding="utf-8") as handle:
             handle.write("  check_deps: [\"nmap\"]\n")
         self._pipeline_file(tmp_path, "ports", "nodes:\n  - tool: rustscan\n    stage: scan\n")
-        monkeypatch.setattr(cli.shutil, "which", lambda _dep: "/usr/bin/nmap")
+        monkeypatch.setattr(cli.shutil, "which", lambda *_args, **_kwargs: "/usr/bin/nmap")
 
         result = runner.invoke(app, ["pipeline", "ports", "-t", "example.com", "--no-report"])
 
@@ -2626,7 +2626,7 @@ class TestScheduleCommand:
         # `-m cyberfw`; if that cannot start the CLI, every such scheduled scan fails.
         _schedule_program = cli._schedule_program
 
-        monkeypatch.setattr(cli.shutil, "which", lambda _name: None)
+        monkeypatch.setattr(cli.shutil, "which", lambda *_args, **_kwargs: None)
         run = subprocess.run(
             [*_schedule_program(), "--help"],
             capture_output=True,

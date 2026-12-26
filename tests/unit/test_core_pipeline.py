@@ -99,7 +99,7 @@ def test_a_missing_optional_dependency_is_only_a_warning(
     settings: Settings, manager: ToolManager, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(manager.spec("subfinder"), "check_deps", ["nmap"])
-    monkeypatch.setattr("shutil.which", lambda _name: None)
+    monkeypatch.setattr("shutil.which", lambda *_args, **_kwargs: None)
 
     prepared = prepare_pipeline("recon-to-vuln", "example.com", settings=settings, manager=manager)
 
