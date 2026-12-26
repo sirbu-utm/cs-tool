@@ -88,7 +88,9 @@ ffuf:
 
 rustscan:
   repo: RustScan/RustScan
-  # RustScan publishes zip containers with binaries for different OSes/architectures.
+  # RustScan publishes zip containers with binaries for different OSes/architectures;
+  # the macOS and x64 Linux ones hold a tar.gz with the binary, which the installer
+  # unpacks too.
   asset_patterns:
     - "*x86_64*linux*rustscan*.zip"
     - "*aarch64*linux*rustscan*.zip"
@@ -140,7 +142,8 @@ gowitness:
 nmap:
   # A local tool: the nmap on PATH is used (apt/brew/winget). On Windows, when
   # there is none, `cyberfw init` fetches the portable build from nmap.org into
-  # tools_bin/nmap (cyberfw/manager/portable.py). The `services` stage of ports-to-vuln runs `nmap -sV` on the
-  # ports naabu found, for service/version detection.
+  # tools_bin/nmap (cyberfw/manager/portable.py); on macOS it runs `brew install nmap`
+  # (cyberfw/manager/homebrew.py). The `services` stage of ports-to-vuln runs
+  # `nmap -sV` on the ports naabu found, for service/version detection.
   source: local
   binary: nmap

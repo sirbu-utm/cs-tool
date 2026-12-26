@@ -107,8 +107,8 @@ def init_cmd(
     portable Chromium (Chrome for Testing) is downloaded too, so the screenshot
     stage works without a system browser. Skip it with ``--no-chromium``.
 
-    On Windows nmap is installed too, from nmap.org's portable build, unless one is
-    already on PATH.
+    On Windows nmap is installed too, from nmap.org's portable build, and on macOS
+    with Homebrew, unless one is already on PATH.
 
     ``-v/--verbose`` traces each release resolution, download and extraction.
     """
@@ -121,7 +121,7 @@ def init_cmd(
 
     requested = tools or manager.registry.names()
     # A local tool (source: local) is the user's to install, unless cyberfw has a
-    # portable build of it for this platform and PATH has no copy.
+    # portable build or a Homebrew formula of it for this platform and PATH has no copy.
     for name in [n for n in requested if manager.spec(n).is_local and not manager.fetchable(n)]:
         if manager.is_installed(name):
             note = f"{name} is a local tool, found at {manager.binary_path(name)}"
@@ -145,13 +145,16 @@ def init_cmd(
         with Live(progress, console=console, refresh_per_second=_live_fps(settings), transient=False) as live:
             for name in targets:
                 build = manager.portable(name)
-                wanted = build.version if build is not None else locked_tags.get(name, "not locked yet")
+                if build is not None:
+                    wanted = build.version
+                else:
+                    wanted = "latest" if manager.spec(name).is_local else locked_tags.get(name, "not locked yet")
                 progress.update(f"[info]checking[/info] {name} ({_tool_source(manager, name)}, {wanted}) ...")
                 try:
                     result = manager.install(name, force=force)
                 except CyberfwError as exc:
                     failed += 1
-                    progress.add_row(name, "—", Text("failed", style="err"), str(exc))
+                    progress.add_row(name, "—", Text("failed", style="err"), escape(str(exc)))
                     progress.advance()
                     continue
                 ok += 1

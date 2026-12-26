@@ -168,9 +168,15 @@ def _tool_version(manager: ToolManager, name: str) -> str:
 
 
 def _tool_source(manager: ToolManager, name: str) -> str:
-    """Where ``name`` comes from: its repository, the site of its portable build, or ``local``."""
-    build = manager.portable(name) if manager.fetchable(name) else None
-    return manager.spec(name).repo or (build.site if build is not None else "local")
+    """Where ``name`` comes from: its repository, the site of its portable build,
+    Homebrew, or ``local``."""
+    spec = manager.spec(name)
+    if not spec.is_local:
+        return spec.repo
+    if not manager.fetchable(name):
+        return "local"
+    build = manager.portable(name)
+    return build.site if build is not None else "Homebrew"
 
 
 def _tool_states(manager: ToolManager, tools_dir: Path) -> list[str]:

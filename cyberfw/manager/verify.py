@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import platform
 import re
 import shutil
 import stat
@@ -20,6 +21,11 @@ from cyberfw.exceptions import ToolNotFoundError
 __all__ = ["sha256_hex", "checksum_for", "ensure_binary", "find_in_path", "is_executable"]
 
 _HASH_CHUNK = 1 << 20
+
+#: Where macOS package managers put executables: Homebrew on Apple silicon and on
+#: Intel (nmap's own .dmg uses the latter too), then MacPorts. A shell profile adds
+#: them to PATH, so cron and an app started from the Dock run without them.
+MAC_BIN_DIRS: tuple[str, ...] = ("/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin")
 
 
 def sha256_hex(path: Path) -> str:
@@ -32,8 +38,12 @@ def sha256_hex(path: Path) -> str:
 
 
 def find_in_path(cmd: str) -> str | None:
-    """Return the absolute path to ``cmd`` if it is on ``PATH`` (Windows-safe)."""
-    return shutil.which(cmd)
+    """Return the absolute path to ``cmd`` if it is on ``PATH`` (Windows-safe) or, on
+    macOS, in one of the package managers' directories (:data:`MAC_BIN_DIRS`)."""
+    found = shutil.which(cmd)
+    if found is None and platform.system() == "Darwin":
+        found = shutil.which(cmd, path=os.pathsep.join(MAC_BIN_DIRS))
+    return found
 
 
 def is_executable(path: Path) -> bool:

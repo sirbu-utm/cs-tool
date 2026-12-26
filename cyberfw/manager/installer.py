@@ -193,6 +193,8 @@ class ToolInstaller:
         kind = _archive_kind(spec.archive, archive_path.name)
         try:
             self._extract_kind(kind, spec, archive_path, tool_dir)
+            if kind != "raw":
+                self._unwrap_nested(tool_dir)
         except _CORRUPT_ARCHIVE_ERRORS as exc:
             # Truncated download, forged size/CRC headers, bad DEFLATE stream.
             # The stdlib already bounds each member to its declared size, so a
@@ -220,6 +222,28 @@ class ToolInstaller:
             shutil.move(str(archive_path), str(tool_dir / binary_name))
         else:
             raise DownloadError(f"Unsupported archive format for {archive_path.name}")
+
+    def _unwrap_nested(self, tool_dir: Path) -> None:
+        """Unpack an archive that was all the release archive held.
+
+        RustScan zips its macOS and x64 Linux tarballs once more
+        (``aarch64-macos-rustscan.tar.gz.zip`` holds ``aarch64-macos-rustscan.tar.gz``,
+        which holds ``rustscan``). One level only, and only when the archive is the
+        single file: one shipped beside a tool's executable is the tool's own data.
+        The inner archive passes the same path and size checks as the outer one.
+        """
+        files = [path for path in tool_dir.rglob("*") if path.is_file()]
+        if len(files) != 1:
+            return
+        inner = files[0]
+        kind = _archive_kind("auto", inner.name)
+        if kind == "tar":
+            self._extract_tar(inner, tool_dir)
+        elif kind == "zip":
+            self._extract_zip(inner, tool_dir)
+        else:
+            return
+        inner.unlink()
 
     # -- extraction ----------------------------------------------------------
     def _extract_zip(self, archive_path: Path, dest: Path) -> None:

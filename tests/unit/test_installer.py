@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from cyberfw.core.workspace import binary_on_disk
-from cyberfw.exceptions import ChecksumError, DownloadError, ToolNotFoundError
+from cyberfw.exceptions import ArchiveSafetyError, ChecksumError, DownloadError, ToolNotFoundError
 from cyberfw.manager.github_client import GitHubRelease, ReleaseAsset
 from cyberfw.manager.installer import InstallResult, ToolInstaller, select_asset
 from cyberfw.manager.lock import LockedAsset
@@ -329,6 +329,78 @@ class TestInstall:
 
         assert result.version == "2.5.2"
         assert result.binary.read_bytes() == payload
+
+
+class TestNestedArchive:
+    """RustScan's macOS and x64 Linux assets are a tar.gz inside a zip."""
+
+    _BINARY = b"#!/bin/sh\necho rustscan\n"
+
+    @staticmethod
+    def _tar_gz(members: dict[str, bytes]) -> bytes:
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:gz") as tf:
+            for name, data in members.items():
+                info = tarfile.TarInfo(name)
+                info.size, info.mode = len(data), 0o755
+                tf.addfile(info, io.BytesIO(data))
+        return buffer.getvalue()
+
+    @pytest.mark.parametrize(
+        ("platform", "asset", "inner"),
+        [
+            (Mapping("darwin", "arm64"), "aarch64-macos-rustscan.tar.gz.zip", "aarch64-macos-rustscan.tar.gz"),
+            (Mapping("darwin", "amd64"), "x86_64-macos-rustscan.tar.gz.zip", "x86_64-macos-rustscan.tar.gz"),
+            (Mapping("linux", "amd64"), "x86_64-linux-rustscan.tar.gz.1.zip", "x86_64-linux-rustscan.tar.gz"),
+        ],
+        ids=lambda value: value.label if isinstance(value, Mapping) else "",
+    )
+    def test_the_binary_is_unpacked_from_both_layers(
+        self, tmp_path: Path, platform: Mapping, asset: str, inner: str
+    ) -> None:
+        archive = _zip_bytes({inner: self._tar_gz({"rustscan": self._BINARY})})
+        installer = _installer(tmp_path, _FakeClient(archive), platform)
+
+        result = _install(installer, _spec("rustscan", archive="auto", binary="rustscan"), archive, asset)
+
+        assert result.binary.read_bytes() == self._BINARY
+        assert os.name == "nt" or os.access(result.binary, os.X_OK)
+        assert [path.name for path in (installer.tools_dir / "rustscan").iterdir()] == ["rustscan"]
+
+    def test_an_archive_beside_the_binary_is_left_packed(self, tmp_path: Path) -> None:
+        data = self._tar_gz({"subfinder": b"not the tool"})
+        archive = _zip_bytes({"subfinder": self._BINARY, "templates.tar.gz": data})
+        installer = _installer(tmp_path, _FakeClient(archive))
+
+        result = _install(installer, _spec(), archive, _SUBFINDER_ZIP)
+
+        assert result.binary.read_bytes() == self._BINARY
+        assert (installer.tools_dir / "subfinder" / "templates.tar.gz").read_bytes() == data
+
+    @pytest.mark.parametrize(
+        ("members", "limit", "error", "message"),
+        [
+            ({"../../evil": b"x"}, 1024 * 1024, ArchiveSafetyError, "escapes"),
+            ({"rustscan": b"\0" * 300_000}, 100_000, DownloadError, "would extract to"),
+        ],
+        ids=["path escape", "decompression bomb"],
+    )
+    def test_the_inner_archive_is_held_to_the_same_checks(
+        self, tmp_path: Path, members: dict[str, bytes], limit: int, error: type[Exception], message: str
+    ) -> None:
+        archive = _zip_bytes({"x86_64-macos-rustscan.tar.gz": self._tar_gz(members)})
+        installer = _installer(tmp_path, _FakeClient(archive), Mapping("darwin", "amd64"), max_archive_size=limit)
+
+        with pytest.raises(error, match=message):
+            _install(
+                installer,
+                _spec("rustscan", archive="auto", binary="rustscan"),
+                archive,
+                "x86_64-macos-rustscan.tar.gz.zip",
+            )
+
+        assert list(installer.tools_dir.iterdir()) == []
+        assert not (tmp_path / "evil").exists()
 
 
 class TestInstallLocked:

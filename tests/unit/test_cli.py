@@ -1923,8 +1923,7 @@ class TestPreFlightExternalDependencies:
         stage starts, where the live region would bury it anyway."""
         self._needs_nmap(tmp_path)
         self._pipeline_file(tmp_path, "ports", "nodes:\n  - tool: rustscan\n    stage: scan\n")
-        monkeypatch.setattr(cli.shutil, "which", lambda _dep: None)
-        monkeypatch.setattr("cyberfw.pipeline.engine.shutil.which", lambda _dep: None)
+        monkeypatch.setattr("shutil.which", lambda _dep: None)
 
         result = runner.invoke(app, ["pipeline", "ports", "-t", "example.com", "--no-report"])
 
@@ -1934,7 +1933,7 @@ class TestPreFlightExternalDependencies:
     def test_a_single_run_still_hears_about_it(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """`run` has no pre-flight, so the engine's own warning is what tells the user."""
         self._needs_nmap(tmp_path)
-        monkeypatch.setattr("cyberfw.pipeline.engine.shutil.which", lambda _dep: None)
+        monkeypatch.setattr("shutil.which", lambda _dep: None)
 
         result = runner.invoke(app, ["run", "rustscan", "-t", "example.com", "--no-save"])
 

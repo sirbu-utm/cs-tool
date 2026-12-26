@@ -59,6 +59,16 @@ def _no_lock_waits(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("cyberfw.manager.installer._LOCK_WAITS", (0.0, 0.0))
 
 
+@pytest.fixture(autouse=True)
+def _no_homebrew(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never see, or run, the Homebrew of the Mac the tests run on.
+
+    A test that wants one hands the manager a fake ``brew``.
+    """
+    monkeypatch.setattr("cyberfw.manager.verify.MAC_BIN_DIRS", ())
+    monkeypatch.setattr("cyberfw.manager.find_brew", lambda: None)
+
+
 @pytest.fixture
 def prints_nothing(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Fail the test if the code under test writes to stdout.

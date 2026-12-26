@@ -255,8 +255,12 @@ on the ports naabu found.
 
 ### Local tools (`source: local`)
 
-`nmap` is a **local** tool: the framework takes it from `PATH`. On Linux and
-macOS the user installs it (`apt install nmap` / `brew install nmap`). On Windows,
+`nmap` is a **local** tool: the framework takes it from `PATH`. On Linux the user
+installs it (`apt install nmap`). On macOS, when it is missing and
+[Homebrew](https://brew.sh) is there, `cyberfw init` and the launcher run
+`brew install nmap`; the directories of Homebrew and MacPorts (`/opt/homebrew/bin`,
+`/usr/local/bin`, `/opt/local/bin`) are searched after `PATH`, which lacks them
+under cron and in an app started from the Dock. On Windows,
 when `PATH` has no nmap, `cyberfw init` and the launcher fetch the portable build
 (7.92, the last one nmap.org publishes as a zip) into `tools_bin/nmap/` and check
 its SHA-256; no administrator rights are needed. Without Npcap it scans with
@@ -271,10 +275,10 @@ nmap:
 ```
 
 This way any tool already installed (`masscan`, your own script) can be added
-to the registry without a GitHub release. Apart from nmap on Windows, `cyberfw init`
+to the registry without a GitHub release. Apart from nmap on Windows and macOS, `cyberfw init`
 skips such tools (the user installs them), and `cyberfw status` shows them as `ready`
 if the binary is found in `PATH`, otherwise `not installed`; the source column says
-`local` (`nmap.org` for the portable nmap). A
+`local` (`nmap.org` for the portable nmap, `Homebrew` for one it is about to install). A
 pipeline that needs a missing local tool does not start (code 2) until it is
 installed or the stage is removed.
 

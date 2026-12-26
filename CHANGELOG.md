@@ -9,8 +9,10 @@ the section gets a number and a date, and a GitHub release publishes it to PyPI.
 ### Added
 - On Windows nmap installs by itself: with no nmap on `PATH`, `cyberfw init` and the
   launcher fetch the portable 7.92 from nmap.org into `tools_bin/nmap/` and check its
-  SHA-256. No administrator rights are needed. On Linux and macOS it still comes from
-  the package manager.
+  SHA-256. No administrator rights are needed. On Linux it still comes from the
+  package manager.
+- On macOS nmap installs by itself too: when it is missing and Homebrew is there,
+  `cyberfw init` and the launcher run `brew install nmap`.
 - Surface check: hosts under the seed that the scanned ones give away — names in their
   certificates, the Content-Security-Policy, links in the page, redirects, CNAMEs —
   and that no stage found are added to the result as `host` records (`tool: surface`,
@@ -22,6 +24,14 @@ the section gets a number and a date, and a GitHub release publishes it to PyPI.
   words/lines, content type; gitleaks — line, author, date, fingerprint.
 
 ### Fixed
+- RustScan did not install on macOS (Apple silicon and Intel) or on x64 Linux:
+  its release zip for these platforms holds a `tar.gz` with the binary, and
+  only the outer layer was unpacked, so `cyberfw init` ended with "not
+  installed". Now an archive that is all the release archive holds is unpacked
+  too, under the same path and size checks.
+- On macOS a tool installed with Homebrew or MacPorts was "not installed" when
+  their directory was not in `PATH`, as under cron (`cyberfw schedule`) or in an
+  app started from the Dock. Now these directories are searched after `PATH`.
 - On Windows an install failed with "Access is denied" when an antivirus or OneDrive
   still held a file just unpacked. It now retries for about six seconds.
 - A pipeline that starts with naabu saw nothing behind the ports of an IP target:

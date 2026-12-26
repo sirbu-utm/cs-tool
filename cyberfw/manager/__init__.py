@@ -25,6 +25,7 @@ from cyberfw.exceptions import (
 )
 from cyberfw.manager.chromium import ChromiumInstallResult
 from cyberfw.manager.github_client import GitHubClient
+from cyberfw.manager.homebrew import brew_formula, brew_install, find_brew
 from cyberfw.manager.installer import InstallResult, ToolInstaller
 from cyberfw.manager.lock import (
     LOCK_NAME,
@@ -265,6 +266,10 @@ class ToolManager:
                 raise ToolNotFoundError(
                     f"{name} is not installed — run `cyberfw init {name}` to fetch its portable build"
                 )
+            if self._homebrew(name) is not None:
+                raise ToolNotFoundError(
+                    f"{name} is not installed — run `cyberfw init {name}` to install it with Homebrew"
+                )
             raise ToolNotFoundError(
                 f"{name} is a local tool and is not on PATH — install it with your package manager (apt/brew/winget)"
             )
@@ -288,13 +293,28 @@ class ToolManager:
         except (CyberfwError, OSError):
             return None
 
+    def _homebrew(self, name: str) -> tuple[str, str] | None:
+        """``brew`` and the formula it installs a ``source: local`` tool from. ``None`` off
+        macOS, without Homebrew, for a tool with its own ``path``, and for any other tool."""
+        spec = self.registry.get(name)
+        if spec is None or not spec.is_local or spec.path:
+            return None
+        formula = brew_formula(spec.binary or name, self.mapping)
+        brew = find_brew() if formula is not None else None
+        return (brew, formula) if brew is not None and formula is not None else None
+
     def fetchable(self, name: str) -> bool:
-        """True when cyberfw installs ``name`` itself: a github tool, or a local one
-        with a portable build here and no copy on PATH (that copy would be the one used)."""
+        """True when cyberfw installs ``name`` itself: a github tool, or a local one with
+        a portable build or a Homebrew formula here and no copy on PATH (that copy would
+        be the one used)."""
         spec = self.registry.get(name)
         if spec is None:
             return False
-        return not spec.is_local or (self.portable(name) is not None and find_in_path(spec.binary or name) is None)
+        if not spec.is_local:
+            return True
+        if self.portable(name) is None and self._homebrew(name) is None:
+            return False
+        return find_in_path(spec.binary or name) is None
 
     def install_state(self, name: str) -> dict[str, str] | None:
         """Return the recorded install metadata (binary/version/os/arch) or ``None``."""
@@ -348,7 +368,8 @@ class ToolManager:
         from the locked archive (the install state records both). A pre-lock
         install has no recorded hash, so it is re-downloaded once and verified.
         ``force`` re-downloads (and re-verifies) regardless. A local tool with a
-        portable build is pinned by that build instead of the lock.
+        portable build is pinned by that build instead of the lock; one Homebrew
+        installs is not pinned, and never reinstalled.
         """
         spec = self.registry.require(name)
         build = self.portable(name)
@@ -357,9 +378,7 @@ class ToolManager:
             version, asset, pinned_in = build.version, build.asset, "cyberfw"
             current = self.portable_binary(name)
         elif spec.is_local:
-            raise CyberfwError(
-                f"{name} is a local tool — install it with your package manager (apt/brew/winget), not via cyberfw"
-            )
+            return self._install_with_homebrew(spec)
         else:
             entry = self.locked(name)
             locked = entry.assets.get(self.mapping.label)
@@ -395,6 +414,20 @@ class ToolManager:
             },
         )
         return result
+
+    def _install_with_homebrew(self, spec: ToolSpec) -> InstallResult:
+        homebrew = self._homebrew(spec.name)
+        if homebrew is None:
+            raise CyberfwError(
+                f"{spec.name} is a local tool — install it with your package manager (apt/brew/winget), not via cyberfw"
+            )
+        brew, formula = homebrew
+        if self.is_installed(spec.name):
+            return InstallResult(spec, self.binary_path(spec.name), "—", up_to_date=True)
+        version = brew_install(brew, formula)
+        if not self.is_installed(spec.name):  # there, but not linked into Homebrew's bin
+            raise DownloadError(f"Homebrew has {formula}, but it is not on PATH — run `brew link {formula}`")
+        return InstallResult(spec, self.binary_path(spec.name), version)
 
     def install_all(self) -> list[InstallResult]:
         """Install every tool cyberfw can fetch, in name order (:meth:`fetchable`);
