@@ -443,7 +443,11 @@ class TestEngine:
         addresses = Path(cmd[cmd.index("--addresses") + 1])
         assert addresses.read_text(encoding="utf-8").split() == ["a.example.com", "10.0.0.1"]
 
-    async def test_fan_out_honors_concurrency_limit(self, tmp_path: Path, monkeypatch) -> None:
+    @pytest.mark.parametrize(("own_limit", "expected_peak"), [(0, 2), (1, 1), (5, 2)])
+    async def test_fan_out_honors_concurrency_limit(
+        self, tmp_path: Path, monkeypatch, own_limit: int, expected_peak: int
+    ) -> None:
+        """The setting caps every tool; a tool may ask for less (gowitness), never for more."""
         registry_path = tmp_path / "registry.yaml"
         registry_path.write_text(
             "subfinder:\n  repo: org/subfinder\n  asset_patterns: []\n  binary: stub_probe.py\n",
@@ -452,6 +456,7 @@ class TestEngine:
         engine = _make_engine(tmp_path, registry_path)
         engine.settings.concurrency = 2
         adapter = _PerTargetTool(engine.tool_manager.spec("subfinder"), tmp_path / "stub_probe.py")
+        adapter.max_parallel = own_limit
         active = 0
         peak = 0
 
@@ -470,7 +475,7 @@ class TestEngine:
             Node(tool="subfinder", stage="fan-out"),
         )
 
-        assert peak == 2
+        assert peak == expected_peak
         assert [record.target for record in records] == [f"host-{index}" for index in range(5)]
 
     async def test_fan_out_keeps_other_targets_when_one_crashes(self, tmp_path: Path, monkeypatch) -> None:

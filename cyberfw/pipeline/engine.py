@@ -17,6 +17,7 @@ it emitted before failing, and the stages that read it are skipped.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import sys
 import tempfile
@@ -526,6 +527,8 @@ class PipelineEngine:
         # A port scanner may print a port twice: one process per distinct target.
         targets = self._uniq(ctx.inputs) or ([ctx.target] if ctx.target else [])
         semaphore = self._proc_semaphore()
+        # A tool's own limit is waited for first, so its queue holds no shared slot.
+        own = asyncio.Semaphore(adapter.max_parallel) if adapter.max_parallel else contextlib.nullcontext()
         failures: list[tuple[str, ExecutionError]] = []
         finished = 0
         await self._emit(StageEvent(kind="start", stage=node.stage, tool=node.tool, done=0, total=len(targets)))
@@ -541,7 +544,7 @@ class PipelineEngine:
         env = tool_environment(adapter.spec.env)
 
         async def run_target(target: str) -> list[ToolRecord]:
-            async with semaphore:
+            async with own, semaphore:
                 cmd = adapter.build_cmd(
                     ToolContext(
                         target=target, extra_input=ctx.extra_input, output_dir=output_dir, controls=ctx.controls

@@ -23,7 +23,12 @@
 # NOTE (PlatformDiscovery naming): ProjectDiscovery tools use
 # "_<os>_<arch>"; gitleaks uses "x64" instead of "amd64"; ffuf/rustscan
 # publish both tar.gz and zip. The adapters (cyberfw/tools/*.py) already hardcode their
-# output flags (-silent -jsonl / -json), so interactive_input is empty here.
+# output flags (-silent -jsonl / -json), so interactive_input holds only limits.
+#
+# Time limits: the tools' own defaults give up on a slow target quickly and say nothing,
+# so what it hides is missing from the report. The ones below wait longer and try again;
+# a scan of targets that do not answer takes longer for it. nmap and gitleaks have no
+# limit unless given one, and cyberfw's own (`stage_timeout`) is off by default.
 
 subfinder:
   repo: projectdiscovery/subfinder
@@ -35,7 +40,8 @@ subfinder:
     - "subfinder_*_windows_amd64.zip"
   archive: zip
   binary: subfinder
-  interactive_input: {}
+  # 60 s per source (30 by default), 30 min in all (10)
+  interactive_input: {-timeout: "60", -max-time: "30"}
 
 naabu:
   repo: projectdiscovery/naabu
@@ -47,7 +53,8 @@ naabu:
     - "naabu_*_windows_amd64.zip"
   archive: zip
   binary: naabu
-  interactive_input: {}
+  # 3000 ms per port (1000 by default); it already tries three times
+  interactive_input: {-timeout: "3000"}
 
 httpx:
   repo: projectdiscovery/httpx
@@ -59,7 +66,8 @@ httpx:
     - "httpx_*_windows_amd64.zip"
   archive: zip
   binary: httpx
-  interactive_input: {}
+  # 30 s per request (10 by default), two more tries (none)
+  interactive_input: {-timeout: "30", -retries: "2"}
 
 nuclei:
   repo: projectdiscovery/nuclei
@@ -71,7 +79,9 @@ nuclei:
     - "nuclei_*_windows_amd64.zip"
   archive: zip
   binary: nuclei
-  interactive_input: {}
+  # 30 s per request (10 by default), two more tries (one); a host is given up after
+  # 100 errors (30)
+  interactive_input: {-timeout: "30", -retries: "2", -max-host-error: "100"}
 
 ffuf:
   repo: ffuf/ffuf
@@ -84,7 +94,8 @@ ffuf:
     - "ffuf_*_windows_amd64.zip"
   archive: auto
   binary: ffuf
-  interactive_input: {}
+  # 30 s per request (10 by default)
+  interactive_input: {-timeout: "30"}
 
 rustscan:
   repo: RustScan/RustScan
@@ -105,7 +116,8 @@ rustscan:
   # warning with install instructions (graceful degradation), never a hard
   # failure — see PipelineEngine.build_tool.
   check_deps: ["nmap"]
-  interactive_input: {}
+  # 3000 ms per port (1500 by default), two tries (one)
+  interactive_input: {--timeout: "3000", --tries: "2"}
 
 gitleaks:
   repo: gitleaks/gitleaks
@@ -138,7 +150,8 @@ gowitness:
     - "gowitness-*-windows-arm64.exe"
   archive: raw
   binary: gowitness
-  interactive_input: {}
+  # 180 s per page (60 by default)
+  interactive_input: {--timeout: "180"}
 nmap:
   # A local tool: the nmap on PATH is used (apt/brew/winget). On Windows, when
   # there is none, `cyberfw init` fetches the portable build from nmap.org into

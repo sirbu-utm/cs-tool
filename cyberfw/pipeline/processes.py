@@ -169,6 +169,9 @@ if sys.platform == "win32":
     _PROCESS_TERMINATE = 0x0001
     _PROCESS_SET_QUOTA = 0x0100
     _PROCESS_SUSPEND_RESUME = 0x0800
+    _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    _STILL_ACTIVE = 259
+    _ERROR_ACCESS_DENIED = 5
     _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
     #: The job's last handle closing — cyberfw's, at :meth:`ProcessGroup.close` or
     #: when cyberfw itself dies — ends every process still in it.
@@ -213,10 +216,24 @@ if sys.platform == "win32":
     _kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
     _kernel32.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
     _kernel32.TerminateJobObject.restype = wintypes.BOOL
+    _kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, wintypes.LPDWORD)
+    _kernel32.GetExitCodeProcess.restype = wintypes.BOOL
     _kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
     _kernel32.CloseHandle.restype = wintypes.BOOL
     _ntdll.NtResumeProcess.argtypes = (wintypes.HANDLE,)
     _ntdll.NtResumeProcess.restype = ctypes.c_long
+
+    def is_running(pid: int) -> bool:
+        """Whether a process with this id exists, whoever started it."""
+        process = _kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not process:
+            return ctypes.get_last_error() == _ERROR_ACCESS_DENIED
+        try:
+            # A process that ended stays known while anyone holds a handle to it.
+            code = wintypes.DWORD()
+            return not _kernel32.GetExitCodeProcess(process, ctypes.byref(code)) or code.value == _STILL_ACTIVE
+        finally:
+            _kernel32.CloseHandle(process)
 
     def _new_job() -> int:
         """A Job Object that ends its processes when its last handle closes."""
@@ -262,6 +279,16 @@ if sys.platform == "win32":
             _kernel32.CloseHandle(process)
 
 else:
+
+    def is_running(pid: int) -> bool:
+        """Whether a process with this id exists, whoever started it."""
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        return True
 
     def _signal_group(pgid: int, signum: signal.Signals) -> None:
         """Send ``signum`` to every process in the group ``pgid`` (none left: a no-op)."""

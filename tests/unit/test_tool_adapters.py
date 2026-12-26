@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -117,6 +120,43 @@ def test_a_visit_without_a_result_is_a_bad_line_not_a_crash(
         result.write_text(written, encoding="utf-8")
     with pytest.raises(ParseError, match="no result for https://example.com"):
         adapter.parse_line("https://example.com", 1)  # type: ignore[attr-defined]
+
+
+def test_gowitness_takes_screenshots_one_by_one() -> None:
+    """Headless Chromes that take them at the same time hang each other until --timeout."""
+    assert _adapter("gowitness").max_parallel == 1  # type: ignore[attr-defined]
+
+
+def test_the_registry_gives_a_slow_target_time() -> None:
+    """The tools' own limits drop a slow target without a word: its results are just missing."""
+    from cyberfw.manager.registry import load_registry
+
+    registry = load_registry(Path(__file__).resolve().parents[2] / "registry.yaml")
+    flags = {name: registry.require(name).interactive_input for name in registry.names()}
+
+    assert {name for name, given in flags.items() if not given} == {"gitleaks", "nmap"}  # no limit of their own
+    assert flags["gowitness"] == {"--timeout": "180"}
+    assert flags["httpx"] == {"-timeout": "30", "-retries": "2"}
+    assert flags["nuclei"] == {"-timeout": "30", "-retries": "2", "-max-host-error": "100"}
+
+
+@pytest.mark.parametrize(
+    ("owner", "kept"),
+    [("dead", False), ("alive", True), ("garbage", True)],
+)
+def test_a_lock_left_by_a_killed_nuclei_does_not_stall_the_next_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, owner: str, kept: bool
+) -> None:
+    """Stopped while it updates its templates, nuclei leaves a lock the next one waits for."""
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    finished = subprocess.Popen([sys.executable, "-c", "pass"])
+    finished.wait()
+    lock = tmp_path / "nuclei-templates-update.lock"
+    lock.write_text({"dead": str(finished.pid), "alive": str(os.getpid()), "garbage": "?"}[owner], encoding="ascii")
+
+    _adapter("nuclei").build_cmd(ToolContext(target="https://example.com"))  # type: ignore[attr-defined]
+
+    assert lock.exists() is kept
 
 
 def test_two_pages_do_not_share_a_result_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

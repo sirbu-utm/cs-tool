@@ -59,6 +59,7 @@ CONTRACT_1: dict[str, object] = {
             "name": "property",
             "parse_line": "def(self, line: 'str', lineno: 'int') -> 'ToolRecord'",
             "parse_output": "def(self, text: 'str') -> 'list[ToolRecord]'",
+            "max_parallel": "0",
             "per_target": "False",
             "prepare_inputs": "def(self, inputs: 'list[str]') -> 'list[str]'",
             "rate_args": "def(self, ctx: 'ToolContext', flag: 'str' = '-rate-limit') -> 'list[str]'",

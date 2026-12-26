@@ -113,6 +113,10 @@ class BaseTool(ABC):
     #: False when it can consume the whole input list in one process.
     per_target: bool = False
 
+    #: With ``per_target``, how many of this tool's processes may run at once; ``0`` leaves
+    #: it to the ``concurrency`` setting. For a tool that gets in its own way (gowitness).
+    max_parallel: int = 0
+
     #: True for tools that emit a single JSON document (not JSONL), so the whole
     #: stdout is collected and parsed once via :meth:`parse_output` (e.g. gitleaks).
     buffered: bool = False

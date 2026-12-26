@@ -1392,7 +1392,8 @@ in any version. The built-in tools are written against the same contract.
   stage;
 - input: `input_flag` — the host list flag (without it no file is created),
   `prepare_inputs` — process the targets before they are written to the file,
-  `per_target` — one process per target;
+  `per_target` — one process per target, `max_parallel` — at most this many of them at
+  once (0: as many as `concurrency` allows);
 - menu and checks: `target_prompt`, `extra_input_prompt`, `validate_target` —
   reject an unsuitable target with a clear message, `missing_requirement` —
   what the tool lacks to work;

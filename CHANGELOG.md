@@ -35,6 +35,10 @@ the section gets a number and a date, and a GitHub release publishes it to PyPI.
   registration date and network.
 
 ### Changed
+- The tools wait longer for a slow target and try again instead of dropping it: httpx,
+  nuclei and ffuf 30 s per request, naabu and RustScan 3 s per port, subfinder 60 s per
+  source, gowitness 180 s per page. The limits are in `registry.yaml`
+  (`interactive_input`). A scan of targets that do not answer takes longer.
 - `report.html` is laid out as a document: a summary in words, numbered sections with a
   table of contents, one entry per check with every place it matched. The tiles, charts,
   pipeline graph and animations are gone.
@@ -43,6 +47,12 @@ the section gets a number and a date, and a GitHub release publishes it to PyPI.
 - gowitness screenshots never got into a report, and the stage ended with 0 records:
   gowitness 3 prints only the URL to stdout. Its result is now read from the file it
   writes, along with the cookies, console messages and requests of the page.
+- gowitness lost pages when several were opened at once: headless Chromes that take
+  screenshots at the same time hang each other. It now takes them one by one, which is
+  about as fast, since nothing hangs.
+- nuclei hung before a scan, printing nothing, after an earlier one was stopped while it
+  updated its templates: it waited for the lock the stopped one had left. A lock whose
+  process is gone is now removed.
 - An open port nmap could not name was left out.
 - `./cstool` did not start from a clone on macOS and Linux ("start.sh: Permission
   denied"): `start.sh` was not marked executable in git.
