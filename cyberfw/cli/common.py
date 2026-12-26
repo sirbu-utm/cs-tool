@@ -174,7 +174,7 @@ def _tool_source(manager: ToolManager, name: str) -> str:
     if not spec.is_local:
         return spec.repo
     if not manager.fetchable(name):
-        return "local"
+        return "Homebrew" if manager.installed_version(name) else "local"
     build = manager.portable(name)
     return build.site if build is not None else "Homebrew"
 

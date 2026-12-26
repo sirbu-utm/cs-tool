@@ -278,7 +278,7 @@ This way any tool already installed (`masscan`, your own script) can be added
 to the registry without a GitHub release. Apart from nmap on Windows and macOS, `cyberfw init`
 skips such tools (the user installs them), and `cyberfw status` shows them as `ready`
 if the binary is found in `PATH`, otherwise `not installed`; the source column says
-`local` (`nmap.org` for the portable nmap, `Homebrew` for one it is about to install). A
+`local` (`nmap.org` for the portable nmap, `Homebrew` with the version for one Homebrew installed). A
 pipeline that needs a missing local tool does not start (code 2) until it is
 installed or the stage is removed.
 

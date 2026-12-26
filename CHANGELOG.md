@@ -13,6 +13,8 @@ the section gets a number and a date, and a GitHub release publishes it to PyPI.
   package manager.
 - On macOS nmap installs by itself too: when it is missing and Homebrew is there,
   `cyberfw init` and the launcher run `brew install nmap`.
+- A local tool that Homebrew installed shows `Homebrew` as its source, not `local`, and
+  its version, also in reports.
 - Surface check: hosts under the seed that the scanned ones give away — names in their
   certificates, the Content-Security-Policy, links in the page, redirects, CNAMEs —
   and that no stage found are added to the result as `host` records (`tool: surface`,

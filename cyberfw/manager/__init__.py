@@ -25,7 +25,7 @@ from cyberfw.exceptions import (
 )
 from cyberfw.manager.chromium import ChromiumInstallResult
 from cyberfw.manager.github_client import GitHubClient
-from cyberfw.manager.homebrew import brew_formula, brew_install, find_brew
+from cyberfw.manager.homebrew import brew_formula, brew_install, brew_version, find_brew
 from cyberfw.manager.installer import InstallResult, ToolInstaller
 from cyberfw.manager.lock import (
     LOCK_NAME,
@@ -328,11 +328,15 @@ class ToolManager:
         return state if isinstance(state, dict) else None
 
     def installed_version(self, name: str) -> str | None:
-        """The version recorded for the copy in use. ``None`` when unknown: not installed by
-        cyberfw, or a local tool found on PATH, whatever portable copy lies in ``tools_dir``."""
+        """The version of the copy in use: the one recorded when cyberfw installed it, or
+        for a local tool found on PATH the one Homebrew installed. ``None`` when unknown,
+        whatever portable copy lies in ``tools_dir``."""
         spec = self.registry.get(name)
         if spec is not None and spec.is_local and not self.fetchable(name):
-            return None
+            try:
+                return brew_version(self.binary_path(name))
+            except (CyberfwError, OSError):
+                return None
         return (self.install_state(name) or {}).get("version")
 
     def is_installed(self, name: str) -> bool:
@@ -422,12 +426,13 @@ class ToolManager:
                 f"{spec.name} is a local tool — install it with your package manager (apt/brew/winget), not via cyberfw"
             )
         brew, formula = homebrew
-        if self.is_installed(spec.name):
-            return InstallResult(spec, self.binary_path(spec.name), "—", up_to_date=True)
-        version = brew_install(brew, formula)
+        up_to_date = self.is_installed(spec.name)
+        if not up_to_date:
+            brew_install(brew, formula)
         if not self.is_installed(spec.name):  # there, but not linked into Homebrew's bin
             raise DownloadError(f"Homebrew has {formula}, but it is not on PATH — run `brew link {formula}`")
-        return InstallResult(spec, self.binary_path(spec.name), version)
+        version = self.installed_version(spec.name) or "—"
+        return InstallResult(spec, self.binary_path(spec.name), version, up_to_date=up_to_date)
 
     def install_all(self) -> list[InstallResult]:
         """Install every tool cyberfw can fetch, in name order (:meth:`fetchable`);

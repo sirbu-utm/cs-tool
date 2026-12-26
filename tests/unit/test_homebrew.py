@@ -14,7 +14,7 @@ from cyberfw.cli.common import _tool_source
 from cyberfw.config import Settings
 from cyberfw.exceptions import CyberfwError, DownloadError, ToolNotFoundError
 from cyberfw.manager import ToolManager, load_registry
-from cyberfw.manager.homebrew import brew_formula, brew_install
+from cyberfw.manager.homebrew import brew_formula, brew_install, brew_version
 from cyberfw.manager.platform_map import SUPPORTED_PLATFORMS, Mapping
 from cyberfw.manager.verify import find_in_path
 
@@ -23,18 +23,25 @@ _MAC = Mapping("darwin", "arm64")
 _NMAP = "nmap:\n  source: local\n  binary: nmap\n"
 
 
+def _cellar(root: Path, name: str) -> Path:
+    """Where Homebrew's link to ``name`` leads."""
+    return root / "Cellar" / name / "7.98" / "bin" / name
+
+
 @pytest.fixture
-def formulae(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+def formulae(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """A Homebrew that installs, and no nmap yet: the formulae it was asked for."""
     asked: list[str] = []
 
-    def install(_brew: str, formula: str) -> str:
+    def install(_brew: str, formula: str) -> None:
         asked.append(formula)
-        return "7.98"
+
+    def find(cmd: str) -> str | None:
+        return str(_cellar(tmp_path, cmd)) if cmd in asked else None
 
     monkeypatch.setattr("cyberfw.manager.find_brew", lambda: _BREW)
     monkeypatch.setattr("cyberfw.manager.brew_install", install)
-    monkeypatch.setattr("cyberfw.manager.find_in_path", lambda cmd: f"/opt/homebrew/bin/{cmd}" if cmd in asked else None)
+    monkeypatch.setattr("cyberfw.manager.find_in_path", find)
     return asked
 
 
@@ -58,8 +65,9 @@ def test_the_manager_installs_nmap_once(tmp_path: Path, formulae: list[str]) -> 
 
     (result,) = manager.install_all()
 
-    assert result.binary == Path("/opt/homebrew/bin/nmap") and result.version == "7.98"
-    assert manager.fetchable("nmap") is False and _tool_source(manager, "nmap") == "local"
+    assert result.binary == _cellar(tmp_path, "nmap") and result.version == "7.98"
+    assert manager.fetchable("nmap") is False
+    assert _tool_source(manager, "nmap") == "Homebrew" and manager.installed_version("nmap") == "7.98"
     assert manager.install("nmap", force=True).up_to_date, "a system package is never reinstalled"
     assert formulae == ["nmap"]
     assert not manager.lock_path.exists(), "Homebrew picks the version, tools.lock does not"
@@ -143,13 +151,44 @@ class _Brew:
         return subprocess.CompletedProcess(cmd, self.returncode, self.stdout, self.stderr)
 
 
-def test_the_formula_is_installed_and_its_version_returned(monkeypatch: pytest.MonkeyPatch) -> None:
-    brew = _Brew(stdout="nmap 7.98\n")
+def test_the_formula_is_what_brew_is_asked_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    brew = _Brew()
     monkeypatch.setattr(subprocess, "run", brew)
 
-    assert brew_install(_BREW, "nmap") == "7.98"
-    assert brew.calls[0] == [_BREW, "install", "--formula", "nmap"]
+    brew_install(_BREW, "nmap")
+
+    assert brew.calls == [[_BREW, "install", "--formula", "nmap"]]
     assert brew.kwargs["stdin"] == subprocess.DEVNULL, "brew has nobody to ask"
+
+
+@pytest.mark.parametrize(
+    ("path", "version"),
+    [
+        ("opt/homebrew/Cellar/nmap/7.98_1/bin/nmap", "7.98_1"),
+        ("usr/local/bin/nmap", None),
+        ("home/Cellar/nmap", None),
+    ],
+)
+def test_the_version_is_read_from_where_the_link_leads(tmp_path: Path, path: str, version: str | None) -> None:
+    assert brew_version(tmp_path / path) == version
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a symlink needs a privilege on Windows")
+def test_a_link_is_followed(tmp_path: Path) -> None:
+    target = _cellar(tmp_path, "nmap")
+    target.parent.mkdir(parents=True)
+    target.touch()
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "nmap").symlink_to("../Cellar/nmap/7.98/bin/nmap")
+
+    assert brew_version(tmp_path / "bin" / "nmap") == "7.98"
+
+
+def test_another_copy_on_path_stays_local(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("cyberfw.manager.find_in_path", lambda cmd: str(tmp_path / cmd))
+    manager = _manager(tmp_path)
+
+    assert _tool_source(manager, "nmap") == "local" and manager.installed_version("nmap") is None
 
 
 def test_brew_gets_its_own_settings_but_no_secrets(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import os
 import subprocess
+from pathlib import Path
 
 from cyberfw.exceptions import DownloadError
 from cyberfw.logging import get_logger
 from cyberfw.manager.platform_map import Mapping
 from cyberfw.manager.verify import find_in_path
 
-__all__ = ["brew_formula", "brew_install", "find_brew"]
+__all__ = ["brew_formula", "brew_install", "brew_version", "find_brew"]
 
 LOG = get_logger("manager.homebrew")
 
@@ -29,6 +30,15 @@ def brew_formula(binary: str, mapping: Mapping) -> str | None:
 def find_brew() -> str | None:
     """The ``brew`` executable, or ``None`` without Homebrew."""
     return find_in_path("brew")
+
+
+def brew_version(binary: Path) -> str | None:
+    """The version of the Homebrew package ``binary`` belongs to, or ``None`` for a file
+    that is not Homebrew's. Homebrew links ``bin/nmap`` to ``Cellar/nmap/7.98/bin/nmap``,
+    so the path tells; nothing is run."""
+    parts = binary.resolve().parts
+    package = parts[parts.index("Cellar") + 1 :] if "Cellar" in parts else ()
+    return package[1] if len(package) > 2 else None
 
 
 def _run(brew: str, *args: str) -> subprocess.CompletedProcess[str]:
@@ -52,14 +62,12 @@ def _run(brew: str, *args: str) -> subprocess.CompletedProcess[str]:
         raise DownloadError(f"could not run Homebrew ({brew}): {exc}") from exc
 
 
-def brew_install(brew: str, formula: str) -> str:
-    """Install ``formula`` and return its version (``—`` when brew does not say)."""
+def brew_install(brew: str, formula: str) -> None:
+    """Install ``formula``; raise :class:`DownloadError` with brew's own reason when it fails."""
     LOG.debug("running %s install --formula %s", brew, formula)
     done = _run(brew, "install", "--formula", formula)
     if done.returncode != 0:
         raise DownloadError(f"`brew install {formula}` failed: {_reason(done)}")
-    listed = _run(brew, "list", "--versions", "--formula", formula).stdout.split()
-    return listed[-1] if len(listed) > 1 else "—"
 
 
 def _reason(done: subprocess.CompletedProcess[str]) -> str:
