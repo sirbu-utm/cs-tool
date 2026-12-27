@@ -71,7 +71,7 @@ def test_a_pipeline_run_returns_its_stages_records_and_reports(
     outcome = api.run_pipeline(*PIPELINE, session="first", observer=seen)
 
     assert outcome.succeeded and outcome.exit_code() == 0
-    assert [stage.node.tool for stage in outcome.result.nodes] == ["subfinder", "httpx", "nuclei"]
+    assert [stage.node.tool for stage in outcome.result.nodes] == ["subfinder", "httpx", "httpx", "nuclei"]
     assert len(outcome.result.records) >= 3
     assert outcome.reports == {
         "json": workspace / "reports" / "first" / "report.json",
@@ -153,7 +153,7 @@ def test_force_start_runs_the_stages_that_can(workspace: Path) -> None:
 
     outcome = api.run_pipeline(*PIPELINE, force_start=True, save=False, mail=False)
 
-    assert [stage.ok for stage in outcome.result.nodes] == [True, True, False] and outcome.exit_code() == 1
+    assert [stage.ok for stage in outcome.result.nodes] == [True, True, True, False] and outcome.exit_code() == 1
 
 
 def test_a_session_that_is_not_a_plain_name_is_a_value_error() -> None:
@@ -189,7 +189,7 @@ def test_an_engine_failure_releases_the_records_store(monkeypatch: pytest.Monkey
 def test_a_plan_lists_the_stages_what_blocks_and_whether_it_is_ready(workspace: Path) -> None:
     plan = api.plan_pipeline(*PIPELINE)
 
-    assert plan.ready and [stage.tool for stage in plan.stages] == ["subfinder", "httpx", "nuclei"]
+    assert plan.ready and [stage.tool for stage in plan.stages] == ["subfinder", "httpx", "httpx", "nuclei"]
 
     (workspace / "tools_bin" / "nuclei").unlink()
     blocked = api.plan_pipeline("recon-to-vuln")

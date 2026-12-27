@@ -53,8 +53,9 @@ naabu:
     - "naabu_*_windows_amd64.zip"
   archive: zip
   binary: naabu
-  # 3000 ms per port (1000 by default); it already tries three times
-  interactive_input: {-timeout: "3000"}
+  # the 1000 most common ports (100 by default), 3000 ms per port (1000); it already
+  # tries three times
+  interactive_input: {-top-ports: "1000", -timeout: "3000"}
 
 httpx:
   repo: projectdiscovery/httpx
@@ -152,6 +153,74 @@ gowitness:
   binary: gowitness
   # 180 s per page (60 by default)
   interactive_input: {--timeout: "180"}
+
+katana:
+  repo: projectdiscovery/katana
+  asset_patterns:
+    - "katana_*_linux_amd64.zip"
+    - "katana_*_linux_arm64.zip"
+    - "katana_*_macOS_amd64.zip"
+    - "katana_*_macOS_arm64.zip"
+    - "katana_*_windows_amd64.zip"
+  archive: zip
+  binary: katana
+  # How far the crawl goes: links three deep, at most 300 pages and 10 minutes per site,
+  # 50 requests per second in all (150 by default); 30 s per request (10)
+  interactive_input:
+    {-depth: "3", -max-domain-pages: "300", -crawl-duration: "10m", -rate-limit: "50", -timeout: "30"}
+
+dnsx:
+  repo: projectdiscovery/dnsx
+  asset_patterns:
+    - "dnsx_*_linux_amd64.zip"
+    - "dnsx_*_linux_arm64.zip"
+    - "dnsx_*_macOS_amd64.zip"
+    - "dnsx_*_macOS_arm64.zip"
+    - "dnsx_*_windows_amd64.zip"
+  archive: zip
+  binary: dnsx
+  # three tries per name (two by default)
+  interactive_input: {-retry: "3"}
+
+urlfinder:
+  repo: projectdiscovery/urlfinder
+  asset_patterns:
+    - "urlfinder_*_linux_amd64.zip"
+    - "urlfinder_*_linux_arm64.zip"
+    - "urlfinder_*_macOS_amd64.zip"
+    - "urlfinder_*_macOS_arm64.zip"
+    - "urlfinder_*_windows_amd64.zip"
+  archive: zip
+  binary: urlfinder
+  # 90 s per archive (30 by default): the Wayback Machine often needs a minute
+  interactive_input: {-timeout: "90"}
+
+tlsx:
+  repo: projectdiscovery/tlsx
+  asset_patterns:
+    - "tlsx_*_linux_amd64.zip"
+    - "tlsx_*_linux_arm64.zip"
+    - "tlsx_*_macOS_amd64.zip"
+    - "tlsx_*_macOS_arm64.zip"
+    - "tlsx_*_windows_amd64.zip"
+  archive: zip
+  binary: tlsx
+  # 10 s per connection (5 by default)
+  interactive_input: {-timeout: "10"}
+
+trufflehog:
+  repo: trufflesecurity/trufflehog
+  asset_patterns:
+    - "trufflehog_*_linux_amd64.tar.gz"
+    - "trufflehog_*_linux_arm64.tar.gz"
+    - "trufflehog_*_darwin_amd64.tar.gz"
+    - "trufflehog_*_darwin_arm64.tar.gz"
+    - "trufflehog_*_windows_amd64.tar.gz"
+    - "trufflehog_*_windows_arm64.tar.gz"
+  archive: tar
+  binary: trufflehog
+  interactive_input: {}
+
 nmap:
   # A local tool: the nmap on PATH is used (apt/brew/winget). On Windows, when
   # there is none, `cyberfw init` fetches the portable build from nmap.org into
@@ -160,3 +229,7 @@ nmap:
   # `nmap -sV` on the ports naabu found, for service/version detection.
   source: local
   binary: nmap
+  # What the default scripts find out about each service (anonymous FTP, SSH host keys,
+  # page titles), and the CVEs vulners.com knows for its version: it is sent the
+  # software's name and version, not the address.
+  interactive_input: {--script: "default,vulners"}

@@ -1,4 +1,4 @@
-"""The checks after a scan — TLS, surface, mail, takeover, threat intel, VirusTotal — without printing.
+"""The checks after a scan — TLS, surface, networks, mail, takeover, threat intel, VirusTotal — without printing.
 
 Each step adds its records to the run's result and reports through the
 observer: ``start``, then any notes, then ``done`` — sent even when the step
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import functools
 import json
+from collections import Counter
 from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
@@ -20,6 +21,7 @@ from cyberfw import threatintel, vt
 from cyberfw.config import Settings
 from cyberfw.core.events import (
     MailSummary,
+    NetworkSummary,
     Note,
     RunObserver,
     StepEvent,
@@ -32,6 +34,7 @@ from cyberfw.core.events import (
 from cyberfw.pipeline.engine import PipelineResult
 from cyberfw.pipeline.schemas import validate_record
 from cyberfw.posture import mail as mailcheck
+from cyberfw.posture import network as networkcheck
 from cyberfw.posture import surface as surfacecheck
 from cyberfw.posture import takeover as takeovercheck
 from cyberfw.posture import tls as tlscheck
@@ -89,9 +92,38 @@ def check_surface(result: PipelineResult, seed: str, observer: RunObserver) -> N
     result.records.extend(found)
     names = ", ".join(host.host for host in found[:_SURFACE_NAMED])
     more = f" and {len(found) - _SURFACE_NAMED} more" if len(found) > _SURFACE_NAMED else ""
+    # With a second round of httpx (`leads`) they were tried.
+    state = "no site answers there" if len(probes) > 1 and probes[-1].ok else "not scanned"
     observer.on_note(Note(
-        "info", f"Surface: {len(found)} more host(s) named by certificates and pages, not scanned — {names}{more}"
+        "info", f"Surface: {len(found)} more host(s) named by certificates, pages and archives, {state} — {names}{more}"
     ))
+
+
+def check_network(result: PipelineResult, observer: RunObserver, exclude: Sequence[str] = ()) -> None:
+    """Who owns each in-scope address, and what Shodan's InternetDB knows about it."""
+    wanted = [address for address in networkcheck.addresses(result.records) if in_scope(address, exclude)]
+    if not wanted:
+        return
+    total = min(len(wanted), networkcheck.LIMIT)
+    summary: StepSummary | None = None
+    observer.on_step(StepEvent("start", "network", total=total))
+    try:
+        found, notes = anyio.run(
+            functools.partial(networkcheck.scan, wanted, progress=_advance(observer, "network", total))
+        )
+        result.records.extend(found)
+        for note in notes:
+            observer.on_note(Note("warn", f"Networks: {note}"))
+        owners = Counter(record.owner for record in found if record.owner)
+        summary = NetworkSummary(
+            addresses=total, owners=tuple(name for name, _ in owners.most_common()),
+            exposed=sum(1 for record in found if record.vulns),
+            cves=len({cve for record in found for cve in record.vulns}),
+        )
+    except Exception as exc:  # noqa: BLE001 - a posture check must never fail the scan
+        observer.on_note(Note("warn", f"Network lookup failed: {exc}"))
+    finally:
+        observer.on_step(StepEvent("done", "network", summary=summary))
 
 
 def check_mail(result: PipelineResult, seed: str, observer: RunObserver) -> None:
@@ -190,6 +222,7 @@ def post_scan(
     *,
     seed: str,
     settings: Settings,
+    network: bool,
     mail: bool,
     takeover: bool,
     intel: bool,
@@ -202,6 +235,8 @@ def post_scan(
     reach out to a host or a third party keep ``settings.exclude`` out of scope."""
     check_tls(result, observer)
     check_surface(result, seed, observer)  # before the checks that look at every known host
+    if network:
+        check_network(result, observer, settings.exclude)
     if mail:
         check_mail(result, seed, observer)
     if takeover:

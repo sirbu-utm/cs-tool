@@ -116,3 +116,24 @@ def test_a_new_name_is_news_and_a_vanished_one_is_not() -> None:
     quiet, linked = (report_payload(_run(body)[0]) for body in ([], ["api.example.com"]))
     assert [(c.label, c.subject) for c in compare(quiet, linked).changes] == [("new subdomain", "api.example.com")]
     assert compare(linked, quiet).changes == []
+
+
+def test_scripts_archives_dns_and_other_certificates_name_hosts_too() -> None:
+    def rec(tool: str, obj: dict[str, object]) -> ToolRecord:
+        return validate_record(tool, json.dumps(obj), 1)
+
+    page = "https://a.example.com/app.js"
+    found = surface.hosts([
+        rec("httpx", {"url": "https://a.example.com", "status_code": 200}),
+        rec("katana", {"request": {"endpoint": "https://api.example.com/v1", "source": page}, "error": "out of scope"}),
+        rec("urlfinder", {"url": "http://old.example.com/x", "sources": ["waybackarchive"]}),
+        rec("dnsx", {"host": "a.example.com", "a": ["192.0.2.1"], "mx": ["mx.example.com"], "ns": ["ns.hoster.example"]}),
+        rec("tlsx", {"host": "a.example.com", "port": "993", "subject_an": ["imap.example.com"]}),
+    ], "example.com")
+
+    assert {host.host: (host.source, host.seen_on) for host in found} == {
+        "api.example.com": ("link", [page]),
+        "old.example.com": ("web archive", ["http://old.example.com/x"]),
+        "mx.example.com": ("dns", ["a.example.com"]),
+        "imap.example.com": ("certificate", ["a.example.com:993"]),
+    }

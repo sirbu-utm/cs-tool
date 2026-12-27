@@ -15,15 +15,20 @@ from cyberfw.exceptions import RegistryError
 from cyberfw.pipeline.schemas import VirusTotalResult
 from cyberfw.plugin import BaseTool, ToolPlugin, ToolRecord, ToolSpec
 from cyberfw.tools import (
+    dnsx,
     ffuf,
     gitleaks,
     gowitness,
     httpx_tool,
+    katana,
     naabu,
     nmap,
     nuclei,
     rustscan,
     subfinder,
+    tlsx,
+    trufflehog,
+    urlfinder,
 )
 
 __all__ = ["ADAPTERS", "BUILTIN", "MODELS", "adapter_class", "adapter_for"]
@@ -39,6 +44,11 @@ BUILTIN: dict[str, ToolPlugin] = {
     "nuclei": nuclei.PLUGIN,
     "gitleaks": gitleaks.PLUGIN,
     "gowitness": gowitness.PLUGIN,
+    "katana": katana.PLUGIN,
+    "dnsx": dnsx.PLUGIN,
+    "urlfinder": urlfinder.PLUGIN,
+    "tlsx": tlsx.PLUGIN,
+    "trufflehog": trufflehog.PLUGIN,
 }
 
 #: Tool name → adapter class.

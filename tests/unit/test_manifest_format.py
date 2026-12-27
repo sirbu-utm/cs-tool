@@ -17,7 +17,7 @@ MANIFESTS = {
     "subfinder": """
 contract: 1
 install: {repo: projectdiscovery/subfinder, asset_patterns: ["subfinder_*_linux_amd64.zip"]}
-command: ["-silent", "-json", "-collect-sources"]
+command: ["-silent", "-json", "-collect-sources", "-all"]
 target: ["-d", "{target}"]
 list: ["-dL", "{input_file}"]
 inputs: host
@@ -26,7 +26,7 @@ record: {kind: host, target: host}
     "httpx": """
 contract: 1
 install: {repo: projectdiscovery/httpx, asset_patterns: ["httpx_*_linux_amd64.zip"]}
-command: ["-silent", "-json", "-tls-grab", "-extract-fqdn", "-include-response-header"]
+command: ["-silent", "-json", "-tls-grab", "-extract-fqdn", "-include-response-header", "-favicon", "-http2", "-cpe", "-wordpress"]
 target: ["-u", "{target}"]
 list: ["-l", "{input_file}"]
 rate: ["-rate-limit", "{rate}"]
@@ -46,7 +46,7 @@ record: {kind: port, target: "{host}:{port}"}
     "nuclei": """
 contract: 1
 install: {repo: projectdiscovery/nuclei, asset_patterns: ["nuclei_*_linux_amd64.zip"], env: [PDCP_API_KEY]}
-command: ["-silent", "-jsonl"]
+command: ["-jsonl", "-no-color"]
 target: ["-u", "{target}"]
 list: ["-l", "{input_file}"]
 severity: ["-severity", "{severity}"]

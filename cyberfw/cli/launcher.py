@@ -470,12 +470,16 @@ def _tool_facts(tool: str) -> dict[str, str | None]:
 
 def _pipeline_options(names: list[str], pipelines_dir: Path | None) -> list[completion.Option]:
     """The pipelines as Tab offers them, each with its stages beside it:
-    ``subfinder → httpx → nuclei``. A file that does not load is listed all
+    ``subfinder → httpx → nuclei, with dnsx``, those it can do without last. A file that does not load is listed all
     the same; picking it reports why, as before."""
     options = []
     for name in names:
         try:
-            hint = " → ".join(node.tool for node in build(name, pipelines_dir=pipelines_dir))
+            nodes = build(name, pipelines_dir=pipelines_dir)
+            chain = [node.tool for node in nodes if not node.optional]
+            hint = " → ".join(chain)
+            extra = ", ".join(node.tool for node in nodes if node.optional and node.tool not in chain)
+            hint = f"{hint}, with {extra}" if hint and extra else hint or extra
         except RegistryError:
             hint = "invalid pipeline file"
         options.append(completion.Option(name, hint))

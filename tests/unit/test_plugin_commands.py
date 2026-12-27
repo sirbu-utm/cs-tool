@@ -408,16 +408,16 @@ def test_the_launcher_without_plugins_shows_every_cell_whole_at_100_columns(work
 def test_status_on_80_columns_keeps_tool_names_and_states_whole_beside_a_long_plugin_name(
     workspace: Path, site: Path
 ) -> None:
-    katana = SAMPLE.replace("acme/sample", "acme/katana").replace("binary: sample", "binary: katana")
-    install(site, "cyberfw-projectdiscovery-katana", version="1.12.0", manifests={"katana": "cyberfw_katana"},
-            files={"cyberfw_katana/katana.yaml": katana})
-    base.TestBaselineComparison._tool_prints(workspace, "katana", {"url": "https://k.example.com/", "status_code": 200})
-    _plugins("enable", "cyberfw-projectdiscovery-katana")
+    wpscan = SAMPLE.replace("acme/sample", "acme/wpscan").replace("binary: sample", "binary: wpscan")
+    install(site, "cyberfw-projectdiscovery-wpscan", version="1.12.0", manifests={"wpscan": "cyberfw_wpscan"},
+            files={"cyberfw_wpscan/wpscan.yaml": wpscan})
+    base.TestBaselineComparison._tool_prints(workspace, "wpscan", {"url": "https://w.example.com/", "status_code": 200})
+    _plugins("enable", "cyberfw-projectdiscovery-wpscan")
 
     result = base.runner.invoke(app, ["status"])
 
     assert result.exit_code == 0, result.stdout
-    for tool in ("subfinder", "katana"):  # _row finds a tool by its whole name
+    for tool in ("subfinder", "wpscan"):  # _row finds a tool by its whole name
         assert "■ ready" in _row(result, tool), _row(result, tool)
 
 

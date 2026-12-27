@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from cyberfw.core.scan import Plan
 
 #: The scan itself, then each step after it, in the order they run.
-StepName: TypeAlias = Literal["scan", "tls", "mail", "takeover", "intel", "vt", "compare"]
+StepName: TypeAlias = Literal["scan", "tls", "network", "mail", "takeover", "intel", "vt", "compare"]
 #: Which of a tool's streams a raw output line came from.
 Stream: TypeAlias = Literal["stdout", "stderr"]
 
@@ -35,6 +35,18 @@ class TlsSummary:
     soon: int
     #: Self-signed, or issued for another name.
     untrusted: int
+
+
+@dataclass(frozen=True)
+class NetworkSummary:
+    """Who owns the addresses of the run, and what Shodan already knows about them."""
+
+    addresses: int
+    #: Network owners, the one with most addresses first.
+    owners: tuple[str, ...]
+    #: Addresses Shodan lists CVEs for, and how many different ones.
+    exposed: int
+    cves: int
 
 
 @dataclass(frozen=True)
@@ -70,7 +82,7 @@ class VtSummary:
 #: run a :class:`~cyberfw.report.diff.RunDiff`, threat intel a
 #: :class:`~cyberfw.threatintel.IntelSummary`.
 StepSummary: TypeAlias = (
-    PipelineResult | TlsSummary | MailSummary | TakeoverSummary | IntelSummary | VtSummary | RunDiff
+    PipelineResult | TlsSummary | NetworkSummary | MailSummary | TakeoverSummary | IntelSummary | VtSummary | RunDiff
 )
 
 
@@ -78,8 +90,8 @@ StepSummary: TypeAlias = (
 class StepEvent:
     """The scan, or a step after it, starting, advancing or done.
 
-    ``step`` is ``scan``, ``tls``, ``mail``, ``takeover``, ``intel``, ``vt`` or
-    ``compare``. A step with nothing to do sends no events; one that starts
+    ``step`` is ``scan``, ``tls``, ``network``, ``mail``, ``takeover``, ``intel``,
+    ``vt`` or ``compare``. A step with nothing to do sends no events; one that starts
     always ends with ``done``, after its notes — also when it fails or is
     interrupted.
     """

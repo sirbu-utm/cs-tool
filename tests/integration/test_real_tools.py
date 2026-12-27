@@ -24,17 +24,21 @@ a tool or connectivity.
 from __future__ import annotations
 
 import contextlib
+import http.server
+import json
+import shutil
 import socket
 import subprocess
 import threading
 from collections.abc import Iterator
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
 from cyberfw.manager.registry import ToolSpec
 from cyberfw.pipeline.executor import run_stage
-from cyberfw.plugin import BaseTool, ToolContext
+from cyberfw.plugin import BaseTool, ToolContext, ToolRecord
 from cyberfw.tools import adapter_for
 
 pytestmark = pytest.mark.integration
@@ -54,7 +58,9 @@ _FLAG_REJECTIONS = (
 
 
 def _binary(name: str) -> Path | None:
-    for candidate in (_TOOLS_DIR / f"{name}.exe", _TOOLS_DIR / name):
+    # Each tool in a folder of its own, as `cyberfw init` installs it; or right in tools_bin/.
+    folders = (_TOOLS_DIR / name, _TOOLS_DIR)
+    for candidate in (folder / file for folder in folders for file in (f"{name}.exe", name)):
         if candidate.is_file():
             return candidate
     return None
@@ -208,6 +214,28 @@ async def test_gitleaks_finds_a_planted_secret(tmp_path: Path) -> None:
     assert any(r.kind == "secret" for r in records), "gitleaks did not report the planted secret"
 
 
+async def test_gitleaks_finds_a_secret_removed_from_the_files(tmp_path: Path) -> None:
+    if shutil.which("git") is None:
+        pytest.skip("git is not on PATH")
+    adapter = _adapter("gitleaks")
+
+    def git(*args: str) -> None:
+        identity = ("-c", "user.name=T", "-c", "user.email=t@example.com")
+        subprocess.run(["git", "-C", str(tmp_path), *identity, *args], check=True, capture_output=True)
+
+    git("init", "-q")
+    for text in ('gitlab_token = "glpat-12345678901234567890"', "gitlab_token = None"):
+        (tmp_path / "config.py").write_text(text + chr(10), encoding="utf-8")
+        git("add", ".")
+        git("commit", "-q", "-m", "a change")
+
+    assert await _records(adapter, ToolContext(target=str(tmp_path))) == []
+    history = adapter.follow_up()
+    assert history is not None
+    found = await run_stage(history, tool="gitleaks", stage="s", context=None, parse_buffer=adapter.parse_output)
+    assert [(record.target, bool(record.as_dict()["commit"])) for record in found] == [("config.py", True)]
+
+
 # -- gowitness (local, needs a headless Chrome) --------------------------------
 def test_gowitness_command_accepted() -> None:
     from cyberfw.tools.gowitness import _find_chrome
@@ -219,3 +247,77 @@ def test_gowitness_command_accepted() -> None:
     cmd = adapter.build_cmd(ToolContext(target="https://example.com"))
     _code, blob = _run(cmd, timeout=90)
     _assert_flags_accepted("gowitness", blob)
+
+
+# -- the crawl and what reads it (local site) -----------------------------------
+_KEY = "ghp_" + "JTeKdNnFRIBXuDL7DxtpYlSXpfKtHF4vUCsM"  # made up, in the shape of a GitHub token
+
+
+class _Site(http.server.BaseHTTPRequestHandler):
+    PAGES: ClassVar[dict[str, tuple[str, str]]] = {
+        "/": ("text/html", '<title>Shop</title><script src="/static/app.js"></script>'
+              '<form action="/login" method="post"><input name="user"></form>'),
+        "/static/app.js": ("application/javascript", f'fetch("/api/v1/users");\nconst token = "{_KEY}";\n'),
+        "/api/v1/users": ("application/json", "[]"),
+    }
+
+    def do_GET(self) -> None:
+        kind, text = self.PAGES.get(self.path, ("text/html", "not found"))
+        self.send_response(200 if self.path in self.PAGES else 404)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(text)))
+        self.end_headers()
+        self.wfile.write(text.encode())
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+
+@pytest.fixture
+def local_site() -> Iterator[str]:
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Site)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+    server.server_close()
+
+
+async def _records(adapter: BaseTool, ctx: ToolContext) -> list[ToolRecord]:
+    return await run_stage(
+        adapter.build_cmd(ctx), tool=adapter.name, stage="s", context=None, timeout=90,
+        clean_line=adapter.clean_line, parse_line=adapter.parse_line,
+        parse_buffer=adapter.parse_output if adapter.buffered else None,
+    )
+
+
+async def test_a_key_in_a_crawled_script_is_found_and_hidden(local_site: str, tmp_path: Path) -> None:
+    katana, trufflehog = _adapter("katana"), _adapter("trufflehog")
+
+    pages = await _records(katana, ToolContext(target=local_site, work_dir=tmp_path))
+    assert {f"{local_site}/static/app.js", f"{local_site}/api/v1/users"} <= {page.target for page in pages}
+    front = next(page for page in pages if page.target.rstrip("/") == local_site)
+    assert front.as_dict()["forms"][0]["parameters"] == ["user"]
+
+    (key,) = await _records(trufflehog, ToolContext(inputs=trufflehog.inputs_from(pages)))
+    assert (key.target, key.as_dict()["line"]) == (f"{local_site}/static/app.js", "2")
+    assert _KEY not in json.dumps(key.as_dict())
+
+
+async def test_dnsx_resolves_a_name() -> None:
+    _require_online()
+    (record,) = await _records(_adapter("dnsx"), ToolContext(target="example.com"))
+    assert record.target == "example.com" and record.as_dict()["a"]
+
+
+async def test_tlsx_lists_versions_and_ciphers() -> None:
+    _require_online()
+    (record,) = await _records(_adapter("tlsx"), ToolContext(target="https://example.com"))
+    assert "tls13" in record.as_dict()["versions"] and record.as_dict()["ciphers"]["tls12"]
+
+
+def test_urlfinder_command_accepted() -> None:
+    _require_online()
+    # An archive may take a minute or be down: that it started is enough.
+    code, blob = _run(_adapter("urlfinder").build_cmd(ToolContext(target="example.com")), timeout=20)
+    _assert_flags_accepted("urlfinder", blob)
+    assert code in (0, None)

@@ -7,14 +7,43 @@ the section gets a number and a date, and a GitHub release publishes it to PyPI.
 ## [Unreleased]
 
 ### Added
-- In a YAML pipeline `input_from` takes a list of stages or `seed`, and `optional: true`
-  marks a stage the pipeline can do without.
-- `--skip <tool or stage>` leaves out a stage a pipeline can do without, and so does a
-  tool that is not installed, with a warning.
-- For plugins, still contract 1: `inputs_from`, `follow_up`, `clean_line`, `read_stderr` and
-  `notes` of `BaseTool`, `work_dir` of `ToolContext`; `parse_line` may return `None`.
+- Five tools, on in `recon-to-vuln` when they are installed (`cyberfw init`):
+  - katana crawls the live sites: pages, forms, and the API addresses their scripts name.
+    nuclei then also scans the directories that run an application of their own (up to
+    five per site);
+  - dnsx resolves every name, so the report tells the subdomains that are alive with no
+    site from the dead ones, with their mail and name servers, TXT and CAA;
+  - urlfinder lists the addresses web archives remember. An archive that does not answer
+    is asked again, and named in the report when it never does;
+  - tlsx lists the TLS versions and ciphers each server accepts, on any port. TLS 1.0/1.1
+    and broken ciphers kept next to good ones are low findings;
+  - trufflehog looks for keys and passwords in the files katana downloaded. It never tries
+    a key, and cyberfw hides the value.
+- Networks: after a scan each public address gets the owner of its network and what
+  Shodan's free InternetDB lists for it (ports, software, CVEs). Shown as a hint, never as
+  a finding. `--no-network` turns it off.
+- The target itself is scanned. subfinder does not list the domain it is given, so
+  `recon-to-vuln` never opened it.
+- The `leads` stage of `recon-to-vuln`: httpx also tries the hosts of the domain that only
+  a certificate, a script, a DNS record or a web archive names, and up to 200 old addresses
+  that may still answer. nuclei scans the new hosts.
+- `ports-to-vuln` hands nuclei the open ports with no site on them too, for its checks of
+  FTP, databases, mail and other services.
+- More from every tool: subfinder asks all its sources; naabu tries 1,000 ports instead of
+  100; nmap runs its default scripts and lists the CVEs vulners.com knows for a version;
+  httpx reads the site's icon, HTTP/2, CPE and WordPress plugins; gitleaks reads the git
+  history after the files; katana notes email addresses and links to other hosts.
+- The report names the addresses nuclei gave up on because they stopped answering. Their
+  checks are incomplete, and it looked like "nothing found".
 - The first start of `./cstool` or `cstool.bat` also brings a browser for the screenshots
   when the computer has no Chrome; only `cyberfw init` did.
+- `--skip <tool or stage>` leaves out a stage a pipeline can do without, and so does a
+  tool that is not installed, with a warning.
+- In a YAML pipeline `input_from` takes a list of stages or `seed`, and `optional: true`
+  marks a stage the pipeline can do without. `ports-to-vuln` has the crawl, TLS on every
+  open port and the search for keys.
+- For plugins, still contract 1: `inputs_from`, `follow_up`, `clean_line`, `read_stderr` and
+  `notes` of `BaseTool`, `work_dir` of `ToolContext`; `parse_line` may return `None`.
 - On Windows nmap installs by itself: with no nmap on `PATH`, `cyberfw init` and the
   launcher fetch the portable 7.92 from nmap.org into `tools_bin/nmap/` and check its
   SHA-256. No administrator rights are needed. On Linux it still comes from the

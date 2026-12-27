@@ -1,7 +1,10 @@
 # ports-to-vuln — an active variant of recon-to-vuln: instead of passive subdomain
 # discovery, the target's ports are scanned first (naabu), the found host:port
-# pairs are probed by httpx, and nuclei runs on the live HTTP services. In parallel,
-# nmap detects services and versions on the same open ports (nmap -sV).
+# pairs are probed by httpx, katana crawls the sites, and nuclei runs on the live HTTP
+# services, the applications in their directories and the open ports with no site on
+# them (FTP, databases, mail). In parallel, nmap detects services
+# and versions on the same open ports (nmap -sV), tlsx lists the TLS versions and ciphers
+# each port accepts, and trufflehog looks for keys in the scripts katana downloaded.
 # nmap is a local tool: install it yourself (apt/brew/winget); without it
 # the services stage is marked unavailable (or skip it by removing it from the file).
 #
@@ -10,20 +13,34 @@
 # Format (see cyberfw/pipelines/loader.py):
 #   tool         — a name from registry.yaml
 #   stage        — the stage name (file reports/<session>/<stage>.jsonl)
-#   input_from   — the stage whose records the node gets (the previous one by default)
+#   input_from   — the stage whose records the node gets (the previous one by default),
+#                  a list of stages, or `seed`: the target of the pipeline
+#   optional     — true: leave the stage out when its tool is not installed
 #   max_records  — trim the stage output (0 = no limit)
 #   severity/tags/rate_limit — optional scan options of this stage (they override
 #                  the shared --severity/--tags/--rate-limit; empty — the shared value)
-description: Active port scan, HTTP probe of the open ports, then nuclei on the live services
+description: Active port scan, HTTP probe of the open ports, a crawl, then nuclei on the live services
 nodes:
   - tool: naabu
     stage: ports
   - tool: nmap
     stage: services
     input_from: ports
+  - tool: tlsx
+    stage: tls
+    input_from: ports
+    optional: true
   - tool: httpx
     stage: live_http
     input_from: ports
+  - tool: katana
+    stage: crawl
+    input_from: live_http
+    optional: true
   - tool: nuclei
     stage: vulns
-    input_from: live_http
+    input_from: [live_http, crawl, ports]
+  - tool: trufflehog
+    stage: secrets
+    input_from: crawl
+    optional: true

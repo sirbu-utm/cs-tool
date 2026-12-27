@@ -12,6 +12,7 @@ from cyberfw.config import Settings
 from cyberfw.core import steps
 from cyberfw.core.events import (
     MailSummary,
+    NetworkSummary,
     Note,
     RunObserver,
     StepEvent,
@@ -20,8 +21,8 @@ from cyberfw.core.events import (
     VtSummary,
 )
 from cyberfw.pipeline.engine import PipelineResult
-from cyberfw.pipeline.schemas import PostureFinding, ToolRecord, validate_record
-from cyberfw.posture import mail, takeover
+from cyberfw.pipeline.schemas import NetworkInfo, PostureFinding, ToolRecord, validate_record
+from cyberfw.posture import mail, network, takeover
 
 
 class Recorder(RunObserver):
@@ -188,6 +189,7 @@ def test_virustotal_adds_reputation_records(seen: Recorder, monkeypatch: pytest.
 @pytest.mark.parametrize(
     ("step", "patch", "message"),
     [
+        ("network", (network, "scan"), "Network lookup failed: upstream [down]"),
         ("mail", (mail, "check"), "Email check failed: upstream [down]"),
         ("takeover", (takeover, "scan"), "Subdomain-takeover check failed: upstream [down]"),
         ("intel", (threatintel, "enrich"), "Threat intel failed: upstream [down]"),
@@ -204,11 +206,12 @@ def test_a_failing_step_never_fails_the_scan(
     monkeypatch.setattr(*patch, broken)
     monkeypatch.setattr(threatintel, "cve_ids", lambda record: ["CVE-2024-0001"])
     monkeypatch.setattr(vt, "enrichment_targets", lambda records: ["a.example.com"])
+    monkeypatch.setattr(network, "addresses", lambda records: ["203.0.113.7"])
     result = PipelineResult(records=[_host(), _finding()])
 
     steps.post_scan(
         result, seed="example.com", settings=Settings(root_dir=tmp_path), observer=seen,
-        mail=step == "mail", takeover=step == "takeover", intel=step == "intel",
+        network=step == "network", mail=step == "mail", takeover=step == "takeover", intel=step == "intel",
         vt_key="key" if step == "vt" else None, vt_limit=20,
     )
 
@@ -223,20 +226,22 @@ def test_post_scan_runs_the_steps_in_order_and_skips_what_is_off(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     calls: list[str] = []
-    for name, label in [("check_tls", "tls"), ("check_mail", "mail"), ("check_takeover", "takeover"),
+    for name, label in [("check_tls", "tls"), ("check_network", "network"), ("check_mail", "mail"), ("check_takeover", "takeover"),
                         ("rate_cves", "intel"), ("enrich_vt", "vt")]:
         monkeypatch.setattr(steps, name, lambda *_a, label=label: calls.append(label))
     settings = Settings(root_dir=tmp_path)
 
     def run(**flags: object) -> list[str]:
         calls.clear()
-        options: dict[str, object] = {"mail": True, "takeover": True, "intel": True, "vt_key": "key", "vt_limit": 20}
+        options: dict[str, object] = {
+            "network": True, "mail": True, "takeover": True, "intel": True, "vt_key": "key", "vt_limit": 20,
+        }
         options.update(flags)
         steps.post_scan(PipelineResult(), seed="example.com", settings=settings, observer=RunObserver(), **options)  # type: ignore[arg-type]
         return list(calls)
 
-    assert run() == ["tls", "mail", "takeover", "intel", "vt"]
-    assert run(mail=False, intel=False, vt_key=None) == ["tls", "takeover"]
+    assert run() == ["tls", "network", "mail", "takeover", "intel", "vt"]
+    assert run(network=False, mail=False, intel=False, vt_key=None) == ["tls", "takeover"]
 
 
 def test_virustotal_is_never_sent_an_excluded_host(seen: Recorder, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -279,7 +284,7 @@ def test_post_scan_hands_the_exclusions_to_virustotal(monkeypatch: pytest.Monkey
     settings = Settings(root_dir=tmp_path, exclude=["*.internal.example.com"])
 
     steps.post_scan(
-        PipelineResult(), seed="example.com", settings=settings, mail=False, takeover=False, intel=False,
+        PipelineResult(), seed="example.com", settings=settings, network=False, mail=False, takeover=False, intel=False,
         vt_key="key", vt_limit=20, observer=RunObserver(),
     )
 
@@ -326,3 +331,26 @@ def test_a_rejected_virustotal_key_keeps_what_was_found_and_says_why(
     assert [record.tool for record in result.records[1:]] == ["virustotal"]
     assert seen.notes == [Note("warn", "VirusTotal stopped: VirusTotal rejected the API key (401/403)")]
     assert seen.steps[-1].summary == VtSummary(looked_up=1, flagged=0)
+
+
+def test_the_network_step_adds_its_records_and_sums_them_up(
+    seen: Recorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[list[str]] = []
+
+    async def fake_scan(wanted: list[str], **_kw: object) -> tuple[list[NetworkInfo], list[str]]:
+        asked.append(wanted)
+        return [
+            NetworkInfo(tool="network", kind="network", target=address, ip=address, owner="Example Net", vulns=["CVE-2023-2"])
+            for address in wanted
+        ], ["a source is down"]
+
+    monkeypatch.setattr(network, "scan", fake_scan)
+    result = PipelineResult(records=[_record("dnsx", {"host": "sub.example.com", "a": ["8.2.3.4", "8.2.3.5", "9.9.9.9"]})])
+
+    steps.check_network(result, seen, ["9.9.*"])
+
+    assert asked == [["8.2.3.4", "8.2.3.5"]]  # an excluded address is sent to nobody
+    assert [record.target for record in result.records[1:]] == ["8.2.3.4", "8.2.3.5"]
+    assert seen.notes == [Note("warn", "Networks: a source is down")]
+    assert seen.steps[-1].summary == NetworkSummary(addresses=2, owners=("Example Net",), exposed=2, cves=1)

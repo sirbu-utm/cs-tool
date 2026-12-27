@@ -36,20 +36,24 @@ os.environ["TERM"] = "dumb"
 
 @pytest.fixture(autouse=True)
 def _offline_dns(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Never reach a real DNS-over-HTTPS resolver (or a takeover HTTP probe) from a test.
+    """Never reach a real DNS-over-HTTPS resolver (or a takeover HTTP probe, or Shodan) from a test.
 
-    ``cyberfw pipeline`` checks the seed domain's SPF/DMARC and the subdomains'
-    dangling CNAMEs after every scan; in a test those would query Cloudflare and
-    fetch live hosts. Here both are simply down, which the checks report and
-    skip. Tests of a check itself hand it a fake resolver / fetcher instead.
+    ``cyberfw pipeline`` checks the seed domain's SPF/DMARC, the subdomains'
+    dangling CNAMEs and the owners of the addresses after every scan; in a test those
+    would query Cloudflare and Shodan and fetch live hosts. Here all are simply down,
+    which the checks report and skip. Tests of a check itself hand it a fake resolver / fetcher instead.
     """
-    from cyberfw.posture import mail, takeover
+    from cyberfw.posture import mail, network, takeover
 
     async def no_dns(*_args: object, **_kwargs: object) -> list[str]:
         raise mail.DnsError("live DNS is disabled in tests")
 
+    async def no_shodan(*_args: object, **_kwargs: object) -> None:
+        raise network.LookupFailed("disabled in tests")
+
     monkeypatch.setattr(mail, "doh_query", no_dns)
     monkeypatch.setattr(takeover, "doh", no_dns)
+    monkeypatch.setattr(network, "internetdb", no_shodan)
 
 
 @pytest.fixture(autouse=True)

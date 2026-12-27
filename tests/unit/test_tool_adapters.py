@@ -134,10 +134,25 @@ def test_the_registry_gives_a_slow_target_time() -> None:
     registry = load_registry(Path(__file__).resolve().parents[2] / "registry.yaml")
     flags = {name: registry.require(name).interactive_input for name in registry.names()}
 
-    assert {name for name, given in flags.items() if not given} == {"gitleaks", "nmap"}  # no limit of their own
+    # no limit of their own
+    assert {name for name, given in flags.items() if not given} == {"gitleaks", "trufflehog"}
     assert flags["gowitness"] == {"--timeout": "180"}
     assert flags["httpx"] == {"-timeout": "30", "-retries": "2"}
     assert flags["nuclei"] == {"-timeout": "30", "-retries": "2", "-max-host-error": "100"}
+    assert flags["urlfinder"] == {"-timeout": "90"}
+    assert flags["naabu"] == {"-top-ports": "1000", "-timeout": "3000"}
+    assert flags["nmap"] == {"--script": "default,vulners"}
+
+
+def test_the_registry_bounds_the_crawl() -> None:
+    """A crawl ends by itself only when the site does."""
+    from cyberfw.manager.registry import load_registry
+
+    registry = load_registry(Path(__file__).resolve().parents[2] / "registry.yaml")
+
+    assert registry.require("katana").interactive_input == {
+        "-depth": "3", "-max-domain-pages": "300", "-crawl-duration": "10m", "-rate-limit": "50", "-timeout": "30",
+    }
 
 
 @pytest.mark.parametrize(

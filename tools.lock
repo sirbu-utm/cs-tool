@@ -4,6 +4,41 @@
 # differs. Change pins with `cyberfw lock [--upgrade] [tool ...]` and commit.
 version: 1
 tools:
+  dnsx:
+    repo: projectdiscovery/dnsx
+    tag: v1.3.1
+    selection: 1be8ed71e7e711bd
+    assets:
+      linux/amd64:
+        name: dnsx_1.3.1_linux_amd64.zip
+        url: https://github.com/projectdiscovery/dnsx/releases/download/v1.3.1/dnsx_1.3.1_linux_amd64.zip
+        sha256: 438b964653056dd51dcfe614b1a16f8bced3cc48a1d27bc07cc6fdf2ef2a9533
+        source: digest
+      linux/arm64:
+        name: dnsx_1.3.1_linux_arm64.zip
+        url: https://github.com/projectdiscovery/dnsx/releases/download/v1.3.1/dnsx_1.3.1_linux_arm64.zip
+        sha256: dd657dd1ccee5e137eca2dbad0e97dbd067555f744adb97efcda774f1b2fbde1
+        source: digest
+      darwin/amd64:
+        name: dnsx_1.3.1_macOS_amd64.zip
+        url: https://github.com/projectdiscovery/dnsx/releases/download/v1.3.1/dnsx_1.3.1_macOS_amd64.zip
+        sha256: ade8207185467df3768f08993a1b0140cdec5b5d2b735dc2213b90de5a2d3a1c
+        source: digest
+      darwin/arm64:
+        name: dnsx_1.3.1_macOS_arm64.zip
+        url: https://github.com/projectdiscovery/dnsx/releases/download/v1.3.1/dnsx_1.3.1_macOS_arm64.zip
+        sha256: 6b1681e4168cf6175facea723e16fca4ca2f99c3f9f83dea8c2b79ed20a3f417
+        source: digest
+      windows/amd64:
+        name: dnsx_1.3.1_windows_amd64.zip
+        url: https://github.com/projectdiscovery/dnsx/releases/download/v1.3.1/dnsx_1.3.1_windows_amd64.zip
+        sha256: 112c2d62d67d26a1b940ed9d10d500d2aa1ee3e3e18393d181ac4969936b9d96
+        source: digest
+      windows/arm64:
+        name: dnsx_1.3.1_windows_amd64.zip
+        url: https://github.com/projectdiscovery/dnsx/releases/download/v1.3.1/dnsx_1.3.1_windows_amd64.zip
+        sha256: 112c2d62d67d26a1b940ed9d10d500d2aa1ee3e3e18393d181ac4969936b9d96
+        source: digest
   ffuf:
     repo: ffuf/ffuf
     tag: v2.3.0
@@ -143,6 +178,41 @@ tools:
         name: httpx_1.12.0_windows_amd64.zip
         url: https://github.com/projectdiscovery/httpx/releases/download/v1.12.0/httpx_1.12.0_windows_amd64.zip
         sha256: 14d8ccaa2d95ce9365162682f1a2ba3f14d2000bb4bfb0924af65ec5163ae021
+        source: digest
+  katana:
+    repo: projectdiscovery/katana
+    tag: v1.9.0
+    selection: ec03285f698a5c0a
+    assets:
+      linux/amd64:
+        name: katana_1.9.0_linux_amd64.zip
+        url: https://github.com/projectdiscovery/katana/releases/download/v1.9.0/katana_1.9.0_linux_amd64.zip
+        sha256: 143281b738bfc745469447930529c085ac84122cf5c94ed25ed54542f1a8f59f
+        source: digest
+      linux/arm64:
+        name: katana_1.9.0_linux_arm64.zip
+        url: https://github.com/projectdiscovery/katana/releases/download/v1.9.0/katana_1.9.0_linux_arm64.zip
+        sha256: 363fcda8823f246bab8a3ede695dd4432c22dfd2a5a958ce653e28e32e2e13db
+        source: digest
+      darwin/amd64:
+        name: katana_1.9.0_macOS_amd64.zip
+        url: https://github.com/projectdiscovery/katana/releases/download/v1.9.0/katana_1.9.0_macOS_amd64.zip
+        sha256: a493cdaceb10c4e86a86aec16d74f737ba9c7f8f4a1e67ad86708465c6a3a385
+        source: digest
+      darwin/arm64:
+        name: katana_1.9.0_macOS_arm64.zip
+        url: https://github.com/projectdiscovery/katana/releases/download/v1.9.0/katana_1.9.0_macOS_arm64.zip
+        sha256: 6e5c8eeb91ae5db71a11f8fb1dac17b3ae08d6b6cbeb1bc90ae014d564f57d3a
+        source: digest
+      windows/amd64:
+        name: katana_1.9.0_windows_amd64.zip
+        url: https://github.com/projectdiscovery/katana/releases/download/v1.9.0/katana_1.9.0_windows_amd64.zip
+        sha256: 9e74ba15955c6dcff1548d027f0b2bbad9addffba2c6817cc2a237754d6e62bd
+        source: digest
+      windows/arm64:
+        name: katana_1.9.0_windows_arm64.zip
+        url: https://github.com/projectdiscovery/katana/releases/download/v1.9.0/katana_1.9.0_windows_arm64.zip
+        sha256: dc6296561cf8e417c6b15a45103e528815c256cf210d5d0be892e86dbe2c4e26
         source: digest
   naabu:
     repo: projectdiscovery/naabu
@@ -284,3 +354,108 @@ tools:
         url: https://github.com/projectdiscovery/subfinder/releases/download/v2.17.0/subfinder_2.17.0_windows_arm64.zip
         sha256: 579f8dc7b5bb3da01672fb8b48ba1c232002fe20d1f22d3ddf4b952790f65fe9
         source: digest
+  tlsx:
+    repo: projectdiscovery/tlsx
+    tag: v1.5.0
+    selection: 89f603d4878656a7
+    assets:
+      linux/amd64:
+        name: tlsx_1.5.0_linux_amd64.zip
+        url: https://github.com/projectdiscovery/tlsx/releases/download/v1.5.0/tlsx_1.5.0_linux_amd64.zip
+        sha256: 9458e2066d311f9d96973a6a103922fe2529ee98f1061eff464917f6f22809d4
+        source: digest
+      linux/arm64:
+        name: tlsx_1.5.0_linux_arm64.zip
+        url: https://github.com/projectdiscovery/tlsx/releases/download/v1.5.0/tlsx_1.5.0_linux_arm64.zip
+        sha256: 04238d8df8f4e3ec4bd11608d2bcb9528287c0e8723bd57f5687818b9d71b9af
+        source: digest
+      darwin/amd64:
+        name: tlsx_1.5.0_macOS_amd64.zip
+        url: https://github.com/projectdiscovery/tlsx/releases/download/v1.5.0/tlsx_1.5.0_macOS_amd64.zip
+        sha256: 5629ca41de546673418a50653e9c449a2ebcf597eacd08f18b0ed91353ebf3a1
+        source: digest
+      darwin/arm64:
+        name: tlsx_1.5.0_macOS_arm64.zip
+        url: https://github.com/projectdiscovery/tlsx/releases/download/v1.5.0/tlsx_1.5.0_macOS_arm64.zip
+        sha256: d3954d69248040609e08c37c0391cbad81e9fcfa758efbe101b2e3f849f22987
+        source: digest
+      windows/amd64:
+        name: tlsx_1.5.0_windows_amd64.zip
+        url: https://github.com/projectdiscovery/tlsx/releases/download/v1.5.0/tlsx_1.5.0_windows_amd64.zip
+        sha256: 68cc3795d14e6c7eaf9b7e4f3355afd514790774bdb667a0cf75286a0adc66c8
+        source: digest
+      windows/arm64:
+        name: tlsx_1.5.0_windows_amd64.zip
+        url: https://github.com/projectdiscovery/tlsx/releases/download/v1.5.0/tlsx_1.5.0_windows_amd64.zip
+        sha256: 68cc3795d14e6c7eaf9b7e4f3355afd514790774bdb667a0cf75286a0adc66c8
+        source: digest
+  trufflehog:
+    repo: trufflesecurity/trufflehog
+    tag: v3.101.0
+    selection: 59ee57806da8ef02
+    assets:
+      linux/amd64:
+        name: trufflehog_3.101.0_linux_amd64.tar.gz
+        url: https://github.com/trufflesecurity/trufflehog/releases/download/v3.101.0/trufflehog_3.101.0_linux_amd64.tar.gz
+        sha256: 6e23e5a51c4be627243c31300c3b00f0aa8582d8de691c6be1d0a0b4e4108b67
+        source: digest
+      linux/arm64:
+        name: trufflehog_3.101.0_linux_arm64.tar.gz
+        url: https://github.com/trufflesecurity/trufflehog/releases/download/v3.101.0/trufflehog_3.101.0_linux_arm64.tar.gz
+        sha256: 24238c8ce1fd697755db00a229378c629e1f99bef43649e26632e845c3dcf0ea
+        source: digest
+      darwin/amd64:
+        name: trufflehog_3.101.0_darwin_amd64.tar.gz
+        url: https://github.com/trufflesecurity/trufflehog/releases/download/v3.101.0/trufflehog_3.101.0_darwin_amd64.tar.gz
+        sha256: 029a4f24b93f0c5e4854ca47ca9ddbfb28f86d28647ab1e28d6ab4a230cbe5f0
+        source: digest
+      darwin/arm64:
+        name: trufflehog_3.101.0_darwin_arm64.tar.gz
+        url: https://github.com/trufflesecurity/trufflehog/releases/download/v3.101.0/trufflehog_3.101.0_darwin_arm64.tar.gz
+        sha256: d6877745ab92dfec44e80b56c88e32c0605997e680daaf161c1c88200e6a5a8c
+        source: digest
+      windows/amd64:
+        name: trufflehog_3.101.0_windows_amd64.tar.gz
+        url: https://github.com/trufflesecurity/trufflehog/releases/download/v3.101.0/trufflehog_3.101.0_windows_amd64.tar.gz
+        sha256: e14480f3e45136492a464129217e9551bc656ae56fdca553b237b1cc6a09fbdd
+        source: digest
+      windows/arm64:
+        name: trufflehog_3.101.0_windows_arm64.tar.gz
+        url: https://github.com/trufflesecurity/trufflehog/releases/download/v3.101.0/trufflehog_3.101.0_windows_arm64.tar.gz
+        sha256: d5ea91fb2fc700ed76300b6c734de936418b0bbdbf1de70b89ac6b5205bd6484
+        source: digest
+  urlfinder:
+    repo: projectdiscovery/urlfinder
+    tag: v0.0.3
+    selection: 90401a618eb5ecee
+    assets:
+      linux/amd64:
+        name: urlfinder_0.0.3_linux_amd64.zip
+        url: https://github.com/projectdiscovery/urlfinder/releases/download/v0.0.3/urlfinder_0.0.3_linux_amd64.zip
+        sha256: 655ea7378a0555149831dcc4c3f6aef34f3ce27eda0ce2f2721e2ca5526015d4
+        source: checksums
+      linux/arm64:
+        name: urlfinder_0.0.3_linux_arm64.zip
+        url: https://github.com/projectdiscovery/urlfinder/releases/download/v0.0.3/urlfinder_0.0.3_linux_arm64.zip
+        sha256: 6af33108d6b76bbd261fa696c69dccf44b9eb5a68dc47b4c41df5cf32f8b8281
+        source: checksums
+      darwin/amd64:
+        name: urlfinder_0.0.3_macOS_amd64.zip
+        url: https://github.com/projectdiscovery/urlfinder/releases/download/v0.0.3/urlfinder_0.0.3_macOS_amd64.zip
+        sha256: 5de62435a72273b01208093c61ffe838f8d845c8d3186e051a06865e52c03289
+        source: checksums
+      darwin/arm64:
+        name: urlfinder_0.0.3_macOS_arm64.zip
+        url: https://github.com/projectdiscovery/urlfinder/releases/download/v0.0.3/urlfinder_0.0.3_macOS_arm64.zip
+        sha256: c33c9f6be9048995ffe872ccf8545d4150c75d165759f63865be10259e2fe5fb
+        source: checksums
+      windows/amd64:
+        name: urlfinder_0.0.3_windows_amd64.zip
+        url: https://github.com/projectdiscovery/urlfinder/releases/download/v0.0.3/urlfinder_0.0.3_windows_amd64.zip
+        sha256: f49cbfe4253d147d9a094cd8c336016311d79e64cc22d6a8336be48ef1cb6fb1
+        source: checksums
+      windows/arm64:
+        name: urlfinder_0.0.3_windows_arm64.zip
+        url: https://github.com/projectdiscovery/urlfinder/releases/download/v0.0.3/urlfinder_0.0.3_windows_arm64.zip
+        sha256: 1004b3558ece9f19a62480f56ed5f1909b7ab795ec7260e96692f56eb7136d3c
+        source: checksums

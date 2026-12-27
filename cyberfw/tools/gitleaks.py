@@ -10,6 +10,8 @@ Targets gitleaks v8.x, whose scanning commands are ``dir`` (files) and ``git``
 * ``--redact`` (unless ``redact_secrets`` is off) makes gitleaks replace the
   secret value with ``REDACTED`` in its own output, so a live credential is
   never written to the reports the framework keeps or sends,
+* a repository is then read once more with ``git``, through its whole history: a key
+  that was committed and removed is still in every clone,
 * the report is a single pretty-printed JSON *array* (not JSONL), so the adapter
   is ``buffered`` and parses the whole document at once via :meth:`parse_output`.
 """
@@ -29,6 +31,11 @@ class GitleaksTool(BaseTool):
 
     target_prompt = "Local repository path"
 
+    #: The repository whose history is still to be read.
+    _history: str | None = None
+    #: What the files gave: ``(rule, line, path)``. History has the same again.
+    _in_files: tuple[tuple[str, str, str], ...] = ()
+
     @classmethod
     def validate_target(cls, target: str) -> None:
         if not Path(target).expanduser().is_dir():
@@ -39,9 +46,19 @@ class GitleaksTool(BaseTool):
     def build_cmd(self, ctx: ToolContext) -> list[str]:
         if ctx.inputs:
             raise ValueError("gitleaks does not support --list / inputs; use --target with one local directory.")
-        cmd: list[str] = [str(self.binary), "dir"]
-        if ctx.target:
-            cmd.append(ctx.target)
+        folder = Path(ctx.target or "").expanduser()
+        self._history = str(folder) if ctx.target and (folder / ".git").exists() else None
+        return self._command("dir", ctx.target)
+
+    def follow_up(self) -> list[str] | None:
+        """The history of a repository, after its files."""
+        folder, self._history = self._history, None
+        return self._command("git", folder) if folder else None
+
+    def _command(self, mode: str, folder: str | None) -> list[str]:
+        cmd: list[str] = [str(self.binary), mode]
+        if folder:
+            cmd.append(folder)
         cmd += ["--report-format", "json", "--report-path", "-", "--exit-code", "0", "--no-banner"]
         if self.redact_secrets:
             cmd.append("--redact")
@@ -74,7 +91,15 @@ class GitleaksTool(BaseTool):
             rec = GitleaksResult(tool=self.name, line_number=index, raw=json.dumps(item), **item)
             rec.target = rec.file_path
             rec.kind = "secret"
+            path = rec.file_path.replace("\\", "/")
+            if rec.commit and any(
+                (rule, line) == (rec.rule_id, rec.line) and (known == path or known.endswith(f"/{path}"))
+                for rule, line, known in self._in_files
+            ):
+                continue
             records.append(rec)
+            if not rec.commit:
+                self._in_files += ((rec.rule_id, rec.line, path),)
         return records
 
     @staticmethod

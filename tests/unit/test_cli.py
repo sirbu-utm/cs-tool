@@ -187,15 +187,20 @@ class TestHelpAndUnknown:
 
     def test_every_tool_has_usage_guide(self) -> None:
         assert set(TOOL_GUIDES) == {
+            "dnsx",
             "ffuf",
             "gitleaks",
             "gowitness",
             "httpx",
+            "katana",
             "naabu",
             "nmap",
             "nuclei",
             "rustscan",
             "subfinder",
+            "tlsx",
+            "trufflehog",
+            "urlfinder",
         }
         assert "gitleaks" in str(tool_guide("gitleaks").title)
 
@@ -1128,7 +1133,7 @@ class TestYamlPipelines:
         )
 
         assert self._offered_pipelines(monkeypatch) == [
-            ("recon-to-vuln", "subfinder → httpx → nuclei"),
+            ("recon-to-vuln", "subfinder → httpx → nuclei, with dnsx, urlfinder, katana, tlsx, trufflehog"),
             ("web-check", "httpx → nuclei"),
         ]
 

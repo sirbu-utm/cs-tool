@@ -215,7 +215,7 @@ tools with their number and purpose, then actions with their keys. The list is
 navigated with Tab / Shift+Tab and the arrows, Enter runs the selection. The
 `» Pipeline` question works the same way: `r` + Tab completes `recon-to-vuln`,
 and the list shows each pipeline's chain of stages next to it
-(`subfinder → httpx → nuclei`). The list opens only on Tab, so "key + Enter"
+(`subfinder → httpx → nuclei`, then the ones it can do without). The list opens only on Tab, so "key + Enter"
 works as before. Without a terminal (a pipe, CI) input is as before: names are
 accepted, Tab is not.
 
@@ -227,15 +227,20 @@ asked in one form: `» Target (domain, URL or host):`.
 
 | Tool | Purpose | Target |
 |---|---|---|
+| `dnsx` | DNS records of each name: addresses, aliases, mail and name servers, TXT, CAA | Host name or a list |
 | `ffuf` | Fuzzing directories, files and parameters | URL with `FUZZ` or a plain URL |
 | `gitleaks` | Finding secrets and keys | Local repository directory |
 | `gowitness` | Web page screenshots | URL or a list of web targets |
 | `httpx` | HTTP probing and technology detection | Domain, URL or a list of hosts |
+| `katana` | Crawling a site: pages, forms, API addresses in its scripts | URL or a list of sites |
 | `naabu` | Finding open ports | Domain, IP or a list of hosts |
 | `nmap` | Service and version detection on open ports (`-sV`) | `host:port`, host or URL |
 | `nuclei` | Template-based vulnerability checks | Domain or URL |
 | `rustscan` | Fast open port discovery | Domain, IP or URL |
 | `subfinder` | Passive subdomain discovery | Domain |
+| `tlsx` | TLS versions and ciphers a server accepts, on any port | `host:port`, host or URL |
+| `trufflehog` | Finding keys and passwords in files | Local file or directory |
+| `urlfinder` | Addresses of a domain that web archives remember | Domain |
 
 Other tools come as plugins — see "Plugins".
 
@@ -247,7 +252,33 @@ the framework also replaces the value with `REDACTED` while parsing, so a live
 key ends up neither in `report.json`/`report.html` nor in the session JSONL. To
 get the raw values (for example, to check a false positive), pass
 `cyberfw run gitleaks --show-secrets` or set `redact_secrets: false` /
-`CYBERFW_REDACT_SECRETS=false`.
+`CYBERFW_REDACT_SECRETS=false`. The same goes for `trufflehog`, which cannot hide
+them itself: cyberfw does it before a line is shown or kept.
+
+`trufflehog` always runs with `--no-verification`. Without it, it would log in with
+every key it finds, at the service the key belongs to. So a key in the report may be
+a sample or already revoked: check it with its owner.
+
+A repository is read twice: its files, then its whole git history. A key that was
+committed and removed is still in every clone.
+
+`subfinder` asks all of its sources, the slow ones too: a minute or so longer, half as
+many names again.
+
+`naabu` tries the 1,000 most common ports. `nmap` runs its default scripts and `vulners`,
+which sends the name and version of the software it found to vulners.com and lists the
+CVEs known for it.
+
+`katana` follows links and reads scripts on the hosts it is given and no others, and
+fills in no form. It also notes the email addresses and the other hosts the pages mention. How far it goes is set in `registry.yaml`: links three deep, at most
+300 pages and 10 minutes per site, 50 requests per second in all.
+
+`tlsx` tries TLS 1.0 to 1.3. SSL 3.0 is not tried, and the ciphers of TLS 1.3 are not
+listed: they are fixed by the protocol.
+
+`urlfinder` asks the Wayback Machine, Common Crawl and AlienVault, never the target. An
+archive that does not answer is asked up to four times, and is then named in the report,
+so an empty list is not mistaken for "nothing there". At most 5,000 addresses are kept; images, styles and fonts are not.
 
 `rustscan` passes the scanner a hostname instead of a URL and only discovers
 open ports. Service and version detection is done by a separate tool, `nmap`:
@@ -324,8 +355,12 @@ cyberfw run subfinder --target example.com --save
 # Or the opposite — save nothing for sure
 cyberfw run subfinder --target example.com --no-save
 
-# Run a pipeline: Subfinder -> Httpx -> Nuclei
+# Run a pipeline: Subfinder -> Httpx -> Katana -> Nuclei, with DNS, web archives,
+# TLS and leaked keys along the way
 cyberfw pipeline recon-to-vuln --target example.com
+
+# Leave out stages it can do without, by tool or stage name
+cyberfw pipeline recon-to-vuln --target example.com --skip katana --skip tlsx
 
 # Extra pipeline stages (--ffuf takes the bundled wordlists/common.txt unless
 # you pass your own --wordlist). gowitness screenshots are on by default when
@@ -342,7 +377,7 @@ cyberfw pipeline ports-to-vuln --target example.com
 # After the scan the pipeline checks TLS certificates, domain mail spoofing
 # (SPF/DMARC), the danger of found CVEs and VirusTotal reputation — any of
 # these can be turned off (see "Checks after the scan")
-cyberfw pipeline recon-to-vuln --target example.com --no-mail --no-intel --no-vt
+cyberfw pipeline recon-to-vuln --target example.com --no-network --no-mail --no-intel --no-vt
 
 # Scan controls: nuclei only for the given severity/tags, a shared rate limit
 # and scope excludes (a found host matching the glob is not scanned further)
@@ -610,20 +645,30 @@ section with nothing to say is left out:
   it matched. An entry has the description, impact, how to fix it, CVE, CWE, CVSS,
   references, the values nuclei extracted, and the request and response that
   reproduce it;
-- **Secrets in files**: what gitleaks found, with the file, line and commit;
+- **Keys and passwords**: what trufflehog found in the files the sites serve and gitleaks
+  in a repository, with the file, the line and how to revoke the key;
 - **Hosts**: a row per host, the riskiest first. An open row has everything the tools
   found out about it: addresses, aliases, the CDN or WAF in front, which sources know
   the name, open ports with services and versions, web pages with their technologies
-  and response headers, what a browser saw there (cookies, console messages, requests
-  to other hosts), the certificate, findings, paths found by ffuf, reputation. Hosts
-  known by name only are listed below the table;
+  and response headers, forms, addresses named in scripts and every page the crawl
+  reached, what a browser saw there (cookies, console messages, requests to other
+  hosts), the certificate, TLS versions, DNS records, whose network it is in, findings,
+  paths found by ffuf, old addresses from web archives that still answer, the other hosts
+  it links to, reputation. A name that resolves is in
+  the table even when no site answers there; the rest are listed below it;
 - **Observations**: what nuclei noted that is not a problem by itself (technologies,
   missing headers, DNS records), with the values and evidence;
-- **Certificates**, **Email**, **Reputation**, **Screenshots**, **Muted findings**;
+- **Certificates and TLS**: every certificate, and the versions and ciphers each server
+  accepts;
+- **Networks**: the owner of each address, and the ports, software and CVEs Shodan
+  lists for it. Shodan guesses CVEs from versions, so they are not findings;
+- **Email**: whether mail can be forged as the domain, and the addresses the sites publish;
+- **Reputation**, **Screenshots**, **Muted findings**;
 - **How the scan ran**: the stages, what each read, its limits, records and errors, the
   tool versions, hosts left out of scope;
 - **All records**: every record with every field its tool printed, with a filter and
-  sorting. Tables over 500 rows are shown in portions.
+  sorting. Tables over 500 rows are shown in portions, and a tool has at most 2,000 rows
+  here; `report.json` holds the rest.
 
 A response longer than 4,000 characters is cut in HTML, with a note; `report.json`
 keeps it whole. The values of cookies set in the browser are left out.
@@ -634,15 +679,15 @@ complete, just without the filter. Everything that came from scanning (page titl
 URLs, responses) is escaped, and the Content-Security-Policy allows only the
 report's own scripts to run.
 
-More flags give the report more to show. For example, nmap runs its default scripts
-(SSH host keys, page titles, SMB details) when `registry.yaml` says so; it is off by
-default, because the scripts send requests of their own:
+The flags in `registry.yaml` decide how much the tools find out. For example, nmap runs
+its default scripts (SSH host keys, anonymous FTP, SMB details) and `vulners`; to send
+fewer requests, or nothing to vulners.com, change this:
 
 ```yaml
 nmap:
   source: local
   binary: nmap
-  interactive_input: {-sC: ""}
+  interactive_input: {-sC: ""}   # the default scripts alone; {} for none
 ```
 
 Both reports carry a provenance block (`run` in JSON, the "This scan" table and
@@ -678,8 +723,9 @@ skipped with a warning — the scan does not fail because of it.
 
 | Check | What it gives | Data source | Turn off |
 |---|---|---|---|
-| **TLS certificates** | expired (high); expires in ≤ 7 days (medium) or ≤ 30 days (low); untrusted or self-signed; issued for another name; the server negotiates at most TLS 1.1 or older | what httpx already got in the handshake (`-tls-grab`), no new connections | — |
-| **Surface** | hosts under the seed that the scanned ones give away and no stage found: names in certificates, in the Content-Security-Policy, in the page, in redirects and CNAMEs. Recorded as hosts (`tool: surface`), **not scanned** | what httpx already got in the same response (`-tls-grab`, `-extract-fqdn`), no new connections | — |
+| **TLS certificates** | expired (high); expires in ≤ 7 days (medium) or ≤ 30 days (low); untrusted or self-signed; issued for another name; the server negotiates at most TLS 1.1 or older; it still accepts TLS 1.0/1.1 or broken ciphers next to good ones (low, from tlsx) | what httpx already got in the handshake (`-tls-grab`) and tlsx in its stage, no new connections | — |
+| **Surface** | hosts under the seed that the scanned ones give away and no stage found: names in certificates, in the Content-Security-Policy, in pages and scripts, in redirects, in DNS records and in web archives. `recon-to-vuln` tries them in its `leads` stage; the ones with no site, and every one in a pipeline without that stage, are recorded as hosts (`tool: surface`) | what the tools already collected, no new connections | — |
+| **Networks** | the owner, network, country and reverse DNS name of each public address, and the open ports, software and CVEs Shodan already lists for it. CVEs here are guesses from versions and never become findings | Team Cymru's IP-to-ASN zone over DNS-over-HTTPS and [Shodan InternetDB](https://internetdb.shodan.io/) (free for non-commercial use, no key): they see the addresses, at most 100 per run; private ones are never sent | `--no-network` |
 | **Mail spoofing** | a verdict for the seed domain — `protected` / `partial` / `spoofable` — from SPF and DMARC (including `pct`, `sp`, `+all` and DMARC inherited from the parent domain) | DNS-over-HTTPS (Cloudflare, then Google): the resolver sees only the domain name | `--no-mail` |
 | **Subdomain takeover** | a subdomain with a "dangling" CNAME to a third-party service (GitHub Pages, Heroku, S3, Azure…) whose resource no longer exists — it can be taken over (high) | DoH for the CNAME + one GET to the service's own edge (github/heroku/…), **not to your origin**, only for hosts whose CNAME matched | `--no-takeover` |
 | **CVE danger** | for nuclei findings with a CVE: exploited in real attacks (CISA KEV), probability of an attack within 30 days (EPSS), a public exploit and a Metasploit module (Exploit-DB) → priority `fix now` / `fix soon` | the KEV and Exploit-DB catalogs are downloaded whole once a day into `cache_dir`; only CVE numbers go to EPSS | `--no-intel` |
@@ -795,7 +841,8 @@ without flags the behavior is unchanged):
 - `--severity critical,high` and `--tags cve,exposure` → nuclei runs only the
   matching templates (`-severity` / `-tags`), faster and quieter;
 - `--rate-limit N` → a shared requests/sec limit, mapped to each tool's own
-  flag (nuclei/httpx `-rate-limit`, naabu/ffuf `-rate`);
+  flag (nuclei/httpx/katana `-rate-limit`, naabu/ffuf `-rate`). dnsx and urlfinder do
+  not ask the target, and tlsx has no such flag;
 - `--exclude "<glob>"` (repeatable) → a found host whose hostname matches the
   glob (fnmatch, as in triage) is **not** scanned further: the record of the
   finding stays, but later stages do not touch it. A
@@ -963,6 +1010,23 @@ A stage's `severity`/`tags`/`rate_limit` options override the shared ones
 (`--severity`/`--tags`/`--rate-limit` and the settings) **for that stage**; a
 stage without the option takes the shared value — this way one file can hold a
 scan "profile" (for example, nuclei only for `critical,high`).
+
+A stage that reads several stages runs on what the ones that finished gave it, and is
+skipped only when all of them failed. An `optional` stage can be left out with
+`--skip <tool or stage>`; a stage that read nothing else goes with it.
+
+What a tool takes from a stage depends on the tool. nuclei does not get every page of a
+crawl: a full scan is some 15,000 requests per address. It gets the sites and up to five
+directories of each that run something the front page does not, such as a WordPress under
+`/blog/` or an API under `/api/`. From a port scan it also gets the open ports with no
+site on them: it has some 400 checks for FTP, databases, mail and the like. tlsx takes
+the HTTPS hosts and the open ports, and trufflehog the files katana downloaded.
+
+httpx runs twice in `recon-to-vuln`. The first time it gets the target itself and the
+names subfinder found. The second time, in the `leads` stage, it gets what the other
+stages led to: hosts of the domain that only a certificate, a script, a DNS record or an
+archive names, and old addresses that may still answer — at most 50 per host and 200 in
+all, backups and admin pages first. `--exclude` holds for them too.
 
 The engine is already data-driven, so the file is only a description of nodes:
 fan-out over targets (ffuf, gowitness), passing the host list through `-l`,
@@ -1523,9 +1587,11 @@ cyberfw/
   pipelines/             built-in pipelines and the YAML loader
   plugin.py              the tool adapter contract: the built-in tools are described by it
                          and plugins are written against it (stable within its version)
-  tools/                 adapters for nine external tools (incl. the local nmap) and the shared
-                         adapter for plugin manifests
-  posture/               checks after the scan: TLS, mail spoofing (SPF/DMARC), subdomain takeover
+  tools/                 adapters for fourteen external tools (incl. the local nmap) and the shared
+                         adapter for plugin manifests; leads.py works out what a later stage
+                         should look at from the records so far
+  posture/               checks after the scan: TLS, surface, networks, mail spoofing (SPF/DMARC),
+                         subdomain takeover
   threatintel.py         CVE danger: CISA KEV, EPSS, Exploit-DB
   vt.py                  VirusTotal client and key lookup
   triage.py              muting findings (false positive / accepted risk)
@@ -1547,6 +1613,8 @@ cstool / start.sh        Linux/macOS launcher (bootstrap + CLI)
 - binaries are checked for the current OS's format;
 - tokens are read from the environment and not stored in Git;
 - tool processes get a cleaned environment, without cyberfw's secrets;
+- keys found on a site are never tried, and are hidden in everything cyberfw keeps; the
+  pages katana downloads go when the run ends;
 - plugin code runs only if the package is enabled with `--allow-code` (see
   "What you trust when you enable a plugin");
 - the VirusTotal key is stored only in the local `.env` (mode 600) and is sent

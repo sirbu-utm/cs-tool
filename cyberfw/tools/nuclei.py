@@ -1,16 +1,28 @@
-"""Nuclei adapter — template-driven vulnerability scanning (ProjectDiscovery)."""
+"""Nuclei adapter — template-driven vulnerability scanning (ProjectDiscovery).
+
+A full scan is some fifteen thousand requests per address, so nuclei is not given every
+page of a crawl but what :func:`cyberfw.tools.leads.sites` makes of it.
+
+An address that stops answering is given up in the middle of the scan, and what the rest
+of the checks would have said is missing. nuclei mentions it on stderr alone, and not with
+``-silent``; :meth:`NucleiTool.read_stderr` keeps it for the report.
+"""
 
 from __future__ import annotations
 
+import re
 import tempfile
 from pathlib import Path
 
 from cyberfw.pipeline.processes import is_running
 from cyberfw.pipeline.schemas import NucleiResult
-from cyberfw.plugin import BaseTool, ToolContext, ToolPlugin
+from cyberfw.plugin import BaseTool, ToolContext, ToolPlugin, ToolRecord, ToolSpec
+from cyberfw.tools.leads import sites
 
 #: The file, in the temporary directory, that a nuclei updating its templates holds.
 _LOCK = "nuclei-templates-update.lock"
+
+_GAVE_UP = re.compile(r"Skipped (\S+) from target list as found unresponsive")
 
 
 def drop_stale_lock() -> None:
@@ -29,13 +41,27 @@ def drop_stale_lock() -> None:
 
 
 class NucleiTool(BaseTool):
+    def __init__(self, spec: ToolSpec, binary: Path) -> None:
+        super().__init__(spec, binary)
+        #: Addresses it has given up on.
+        self._silent: set[str] = set()
+
+    def read_stderr(self, line: str) -> None:
+        gone = _GAVE_UP.search(line)
+        if gone and gone[1] not in self._silent:
+            self._silent.add(gone[1])
+            self.notes.append(f"gave up on {gone[1]}, which stopped answering: its checks are incomplete")
+
     @property
     def input_flag(self) -> str | None:
         return "-l"
 
+    def inputs_from(self, records: list[ToolRecord], seed: str | None = None) -> list[str]:
+        return sites(records)
+
     def build_cmd(self, ctx: ToolContext) -> list[str]:
         drop_stale_lock()
-        cmd: list[str] = [str(self.binary), "-silent", "-jsonl", *self.static_flags()]
+        cmd: list[str] = [str(self.binary), "-jsonl", "-no-color", *self.static_flags()]
         if ctx.controls.severity:
             cmd += ["-severity", ctx.controls.severity]
         if ctx.controls.tags:

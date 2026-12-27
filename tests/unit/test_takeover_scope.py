@@ -45,7 +45,7 @@ def probes(monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], list[str]]:
 def _post_scan(result: PipelineResult, settings: Settings, seen: Recorder, *, enabled: bool = True) -> None:
     post_scan(
         result, seed="example.com", settings=settings, observer=seen,
-        mail=False, takeover=enabled, intel=False, vt_key=None, vt_limit=20,
+        network=False, mail=False, takeover=enabled, intel=False, vt_key=None, vt_limit=20,
     )
 
 

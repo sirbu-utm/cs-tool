@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from cyberfw.manager import ToolManager
 from cyberfw.manager.registry import ToolRegistry, ToolSpec
 from cyberfw.pipeline.schemas import ToolRecord
 from cyberfw.plugin import ToolContext
+from cyberfw.tools import adapter_for
 from cyberfw.tools.gitleaks import GitleaksTool
 
 
@@ -95,3 +97,35 @@ def test_an_empty_list_still_runs_nothing(manager: ToolManager, commands: list[l
     assert outcome.succeeded
     assert outcome.result.records == []
     assert commands == []
+
+
+def _leak(file: str, line: int, commit: str = "") -> dict[str, object]:
+    return {"RuleID": "gitlab-pat", "Description": "A token", "File": file, "StartLine": line, "Secret": "x", "Commit": commit}
+
+
+def test_a_repository_s_history_is_read_after_its_files(tmp_path: Path) -> None:
+    (tmp_path / ".git").mkdir()
+    tool = adapter_for(ToolSpec(name="gitleaks", repo="org/gitleaks"), Path("gitleaks"))
+
+    first = tool.build_cmd(ToolContext(target=str(tmp_path)))
+    second = tool.follow_up()
+
+    assert first[1:3] == ["dir", str(tmp_path)] and second is not None and second[1:3] == ["git", str(tmp_path)]
+    assert "--redact" in second and first[3:] == second[3:]
+    assert tool.follow_up() is None
+
+
+def test_a_plain_directory_has_no_history(tmp_path: Path) -> None:
+    tool = adapter_for(ToolSpec(name="gitleaks", repo="org/gitleaks"), Path("gitleaks"))
+    tool.build_cmd(ToolContext(target=str(tmp_path)))
+
+    assert tool.follow_up() is None
+
+
+def test_history_adds_only_what_the_files_do_not_have() -> None:
+    tool = adapter_for(ToolSpec(name="gitleaks", repo="org/gitleaks"), Path("gitleaks"))
+
+    files = tool.parse_output(json.dumps([_leak(r"C:\repo\src\app.py", 3)]))
+    history = tool.parse_output(json.dumps([_leak("src/app.py", 3, "abc"), _leak("src/removed.py", 1, "def")]))
+
+    assert len(files) == 1 and [record.target for record in history] == ["src/removed.py"]

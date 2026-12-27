@@ -48,6 +48,11 @@ UNIV_LOGO = "\x1b[0m" """\x1b[0;37m▄\x1b[0;97m▄▄▄\x1b[0;37m▄  ▄\x1b[
 \x1b[0;37m   \x1b[0;90m▀\x1b[0;32m▀▀▀▀\x1b[0;90m▀\x1b[0;37m       \x1b[0;32m▀▀▀▀▀\x1b[0;37m    \x1b[0;32m▀▀▀▀\x1b[0;37m  \x1b[0;32m▀▀▀▀\x1b[0;37m  \x1b[0;32m▀▀▀▀\x1b[0m"""
 
 TOOL_GUIDES: dict[str, tuple[str, str, str]] = {
+    "dnsx": (
+        "DNS records",
+        "Resolves host names: addresses, aliases, mail and name servers, TXT.",
+        "dnsx -l names.txt -a -aaaa -cname -json",
+    ),
     "ffuf": (
         "Web fuzzing",
         "Searches hidden directories, files and parameters on a web server.",
@@ -67,6 +72,11 @@ TOOL_GUIDES: dict[str, tuple[str, str, str]] = {
         "HTTP probing",
         "Checks live web services and reports status, title and technologies.",
         "httpx -u https://example.com -json",
+    ),
+    "katana": (
+        "Site crawling",
+        "Follows a site's links and scripts to its pages, forms and API addresses.",
+        "katana -u https://example.com -js-crawl -jsonl",
     ),
     "naabu": (
         "Port scanning",
@@ -92,6 +102,21 @@ TOOL_GUIDES: dict[str, tuple[str, str, str]] = {
         "Subdomain discovery",
         "Collects subdomains from passive OSINT sources.",
         "subfinder -d example.com -json",
+    ),
+    "tlsx": (
+        "TLS versions and ciphers",
+        "Lists every TLS version and cipher a server accepts, on any port.",
+        "tlsx -host example.com:443 -version-enum -cipher-enum -json",
+    ),
+    "trufflehog": (
+        "Secret scanning",
+        "Finds keys and passwords of 800+ services in files; never tries them.",
+        "trufflehog filesystem C:\\Projects\\app --no-verification",
+    ),
+    "urlfinder": (
+        "Archived addresses",
+        "Lists a domain's addresses that web archives remember, without opening them.",
+        "urlfinder -list example.com -jsonl",
     ),
 }
 
@@ -467,6 +492,8 @@ NEUTRAL_STYLE = "white"
 #: Checked with ``getattr``: each is absent on the other tools' record types,
 #: so one list serves every schema in ``pipeline/schemas.py``.
 _DETAIL_FIELDS: tuple[str, ...] = (
+    "emails",       # katana (addresses a page publishes)
+    "detail",       # dnsx (addresses) / tlsx (versions) / network (owner, ports, CVEs)
     "severity",     # nuclei
     "ports_list",   # rustscan
     "service_detail",  # nmap (service · product · version)
@@ -503,5 +530,5 @@ def record_detail(record: ToolRecord) -> str:
     for key in _DETAIL_FIELDS:
         value = getattr(record, key, None)
         if value:
-            return str(value)
+            return ", ".join(map(str, value)) if isinstance(value, list) else str(value)
     return ""

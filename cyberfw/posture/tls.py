@@ -1,9 +1,10 @@
-"""TLS certificate health, read from httpx's ``-tls-grab`` data.
+"""TLS certificate health and protocols, read from what httpx and tlsx collected.
 
 httpx already completes a TLS handshake with every live HTTPS host; with
-``-tls-grab`` it also reports the certificate it was served. This module turns
-those blocks into a certificate inventory (issuer, expiry, negotiated version)
-and into findings an owner can act on:
+``-tls-grab`` it also reports the certificate it was served, and tlsx reports the
+one of any other port in the same shape. This module turns those blocks into a
+certificate inventory (issuer, expiry, negotiated version) and into findings an
+owner can act on:
 
 * **expired** — browsers block the site outright (high);
 * **expires soon** — the outage is already scheduled: medium inside
@@ -12,7 +13,9 @@ and into findings an owner can act on:
 * **self-signed / untrusted** and **hostname mismatch** — visitors get a
   certificate warning (medium);
 * **outdated protocol** — the best the server would negotiate is TLS 1.1 or
-  older (medium).
+  older (medium);
+* **legacy protocol** and **broken ciphers** — it still accepts TLS 1.1 or older, or
+  ciphers like RC4, next to the good ones (low). Only tlsx tries them all.
 
 No connection is made here: it only reads what the scan already collected. A
 problem nuclei's own ``ssl/`` templates already reported for the same host is
@@ -21,18 +24,21 @@ not reported a second time.
 
 from __future__ import annotations
 
+import json
 import math
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from cyberfw.pipeline.schemas import HttpxResult, PostureFinding, ToolRecord
+from cyberfw.pipeline.schemas import HttpxResult, PostureFinding, TlsxResult, ToolRecord, as_mapping
 from cyberfw.tools.targets import hostname_of
 
-__all__ = ["TOOL", "SOON_DAYS", "URGENT_DAYS", "Cert", "certificates", "findings"]
+__all__ = ["TOOL", "SOON_DAYS", "URGENT_DAYS", "Cert", "certificates", "findings", "version_name"]
 
 #: ``tool`` of the findings this check emits.
 TOOL = "tlscheck"
+#: ...and of those only tlsx's data can give: they are news, or gone, only where tlsx ran.
+_TLSX = "tlsx"
 #: A certificate running out within this many days is reported...
 SOON_DAYS = 30
 #: ...and within this many, as medium rather than low.
@@ -47,6 +53,11 @@ _NUCLEI_TWINS = {
     "tls-cert-self-signed": {"self-signed-ssl", "untrusted-root-certificate"},
     "tls-cert-mismatch": {"mismatched-ssl-certificate"},
 }
+
+
+def version_name(version: str) -> str:
+    """``tls12`` -> ``TLS 1.2``."""
+    return _VERSION_NAMES.get(version, version.upper() or "unknown")
 
 
 @dataclass(frozen=True)
@@ -72,6 +83,8 @@ class Cert:
     serial: str = ""
     #: ``(algorithm, digest)`` pairs.
     fingerprints: tuple[tuple[str, str], ...] = ()
+    #: The ``tool`` its findings go under.
+    check: str = TOOL
 
     def days_left(self, now: datetime) -> int | None:
         """Whole days until expiry (negative once expired); ``None`` if unknown."""
@@ -84,7 +97,7 @@ class Cert:
 
     @property
     def version_name(self) -> str:
-        return _VERSION_NAMES.get(self.version, self.version.upper() or "unknown")
+        return version_name(self.version)
 
     @property
     def old_protocol(self) -> bool:
@@ -107,13 +120,13 @@ def _names(value: object) -> str:
     return ", ".join(str(item) for item in value) if isinstance(value, list) else str(value or "")
 
 
-def _cert(record: HttpxResult, tls: dict[str, object]) -> Cert:
+def _cert(url: str, tls: dict[str, object], check: str = TOOL) -> Cert:
     sans = tls.get("subject_an")
     prints = tls.get("fingerprint_hash")
     issuer = tls.get("issuer_cn") or tls.get("issuer_dn") or ""
     return Cert(
-        url=record.url or record.target,
-        host=str(tls.get("host") or hostname_of(record.url or record.target)).lower(),
+        url=url,
+        host=str(tls.get("host") or hostname_of(url)).lower(),
         port=str(tls.get("port") or "443"),
         subject=str(tls.get("subject_cn") or ""),
         sans=tuple(str(name) for name in sans) if isinstance(sans, list) else (),
@@ -130,20 +143,35 @@ def _cert(record: HttpxResult, tls: dict[str, object]) -> Cert:
         cipher=str(tls.get("cipher") or ""),
         serial=str(tls.get("serial") or ""),
         fingerprints=tuple((str(k), str(v)) for k, v in prints.items()) if isinstance(prints, dict) else (),
+        check=check,
     )
 
 
 def certificates(records: Iterable[ToolRecord]) -> list[Cert]:
-    """Certificates httpx saw, one per host:port (the first probe of each wins)."""
+    """Certificates httpx saw, one per host:port (the first probe of each wins), and tlsx's
+    of the ports httpx had none from."""
     seen: dict[tuple[str, str], Cert] = {}
+    others: list[Cert] = []
     for record in records:
+        if isinstance(record, TlsxResult):
+            others.append(_cert(record.target, _printed(record), _TLSX))
+            continue
         if not isinstance(record, HttpxResult) or not isinstance(record.tls, dict):
             continue
         if record.tls.get("probe_status") is False:  # the handshake itself failed
             continue
-        cert = _cert(record, record.tls)
+        cert = _cert(record.url or record.target, record.tls)
+        seen.setdefault((cert.host, cert.port), cert)
+    for cert in others:
         seen.setdefault((cert.host, cert.port), cert)
     return list(seen.values())
+
+
+def _printed(record: TlsxResult) -> dict[str, object]:
+    try:
+        return as_mapping(json.loads(record.raw or "{}"))
+    except ValueError:
+        return {}
 
 
 def _in_days(days: int) -> str:
@@ -203,11 +231,32 @@ def _problems(cert: Cert, now: datetime) -> Iterator[tuple[str, str, str, str, s
         )
 
 
+def _weaknesses(server: TlsxResult) -> Iterator[tuple[str, str, str, str, str]]:
+    """What a server accepts and should not, as :func:`_problems` says it."""
+    legacy = [version for version in server.versions if version in _OLD_PROTOCOLS]
+    if legacy and len(legacy) < len(server.versions):  # with nothing newer it is tls-old-protocol
+        names = " and ".join(version_name(version) for version in legacy)
+        yield (
+            "tls-legacy-protocol", "low", f"Server still accepts {names}",
+            f"{server.target} offers a current TLS version and also {names}, with known weaknesses. "
+            "Browsers no longer use them; PCI DSS forbids them.",
+            "Disable every version older than TLS 1.2.",
+        )
+    broken = sorted({name for strengths in server.ciphers.values() for name in strengths.get("insecure", [])})
+    if broken:
+        yield (
+            "tls-broken-cipher", "low", "Server accepts broken ciphers",
+            f"{server.target} accepts {', '.join(broken)}: traffic encrypted with them can be read or altered.",
+            "Leave only AEAD ciphers with forward secrecy (ECDHE with AES-GCM or ChaCha20-Poly1305) enabled.",
+        )
+
+
 def findings(
     certs: Iterable[Cert], records: Iterable[ToolRecord], *, now: datetime | None = None
 ) -> list[PostureFinding]:
     """Findings for every certificate problem nuclei did not already report."""
     moment = now or datetime.now(timezone.utc)
+    records = list(records)
     reported = {
         (str(getattr(r, "template_id", "")), hostname_of(r.target).lower())
         for r in records
@@ -220,8 +269,17 @@ def findings(
                 continue
             out.append(
                 PostureFinding.make(
-                    TOOL, check_id, cert.url, name=name, severity=severity,
+                    cert.check, check_id, cert.url, name=name, severity=severity,
                     description=description, remediation=remediation, tags=["tls"],
                 )
             )
+    for record in records:
+        if isinstance(record, TlsxResult):
+            for check_id, severity, name, description, remediation in _weaknesses(record):
+                out.append(
+                    PostureFinding.make(
+                        _TLSX, check_id, record.target, name=name, severity=severity,
+                        description=description, remediation=remediation, tags=["tls"],
+                    )
+                )
     return out

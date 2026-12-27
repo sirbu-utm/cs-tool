@@ -25,6 +25,7 @@ from typing import Any
 from cyberfw.config import Settings, load_settings
 from cyberfw.core.events import (
     MailSummary,
+    NetworkSummary,
     Note,
     RunObserver,
     StepEvent,
@@ -71,6 +72,7 @@ __all__ = [
     "CyberfwError",
     "IntelSummary",
     "MailSummary",
+    "NetworkSummary",
     "NodeResult",
     "Note",
     "PipelineResult",
@@ -244,6 +246,7 @@ def run_pipeline(
     rate_limit: int | None = None,
     exclude: Sequence[str] = (),
     skip: Sequence[str] = (),
+    network: bool = True,
     mail: bool = True,
     takeover: bool = True,
     intel: bool = True,
@@ -302,7 +305,7 @@ def run_pipeline(
     try:
         result = execute_pipeline(prepared, session=run_session, wordlist=chosen, observer=relay)
         post_scan(
-            result, seed=target, settings=settings, mail=mail, takeover=takeover, intel=intel,
+            result, seed=target, settings=settings, network=network, mail=mail, takeover=takeover, intel=intel,
             vt_key=vt_key, vt_limit=vt_limit, observer=relay,
         )
         finished = finalize(

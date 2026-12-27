@@ -14,9 +14,10 @@ from pathlib import Path
 import pytest
 
 from cyberfw.config import Settings
+from cyberfw.core.scan import prepare_pipeline
 from cyberfw.manager import ToolManager, load_registry
 from cyberfw.pipeline.context import SessionContext
-from cyberfw.pipeline.engine import PipelineEngine
+from cyberfw.pipeline.engine import Node, PipelineEngine
 from cyberfw.pipelines import build
 
 #: JSONL each fake tool prints, keyed by its argv role.
@@ -60,23 +61,28 @@ def _engine(tmp_path: Path) -> PipelineEngine:
     return PipelineEngine(settings, manager, context=context)
 
 
+def _nodes(engine: PipelineEngine) -> list[Node]:
+    """The stages a scan would run: without the optional ones, whose tools are not here."""
+    return prepare_pipeline(
+        "recon-to-vuln", "example.com", settings=engine.settings, manager=engine.tool_manager
+    ).nodes
+
+
 class TestReconToVuln:
     async def test_full_pipeline(self, tmp_path: Path) -> None:
         engine = _engine(tmp_path)
-        nodes = build("recon-to-vuln")
-        result = await engine.run(nodes, seed="example.com")
+        result = await engine.run(_nodes(engine), seed="example.com")
 
         assert result.succeeded()
         # subfinder + httpx + nuclei each emit exactly one record
-        assert len(result.nodes) == 3
-        assert [n.node.tool for n in result.nodes] == ["subfinder", "httpx", "nuclei"]
+        assert [n.node.stage for n in result.nodes] == ["subdomains", "live_http", "leads", "vulns"]
         assert all(n.ok for n in result.nodes)
         assert len(result.records) == 3
         assert result.totals_by_tool == {"subfinder": 1, "httpx": 1, "nuclei": 1}
 
     async def test_records_persisted_to_context_store(self, tmp_path: Path) -> None:
         engine = _engine(tmp_path)
-        await engine.run(build("recon-to-vuln"), seed="example.com")
+        await engine.run(_nodes(engine), seed="example.com")
         assert engine.context is not None
         # the last stage's records are readable back from the context store
         assert engine.context.targets("vulns") == ["https://api.example.com/"]

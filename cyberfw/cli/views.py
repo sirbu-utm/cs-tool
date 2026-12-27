@@ -18,6 +18,7 @@ from cyberfw.cli.common import _tool_source, _tool_states, _tool_version
 from cyberfw.config import Settings
 from cyberfw.core.events import (
     MailSummary,
+    NetworkSummary,
     Note,
     StepEvent,
     StepSummary,
@@ -209,6 +210,14 @@ def _print_step_summary(summary: StepSummary) -> None:
         if len(parts) == 1:
             parts.append(f"[ok]all valid for {tlscheck.SOON_DAYS}+ days[/ok]")
         console.print("TLS: " + " · ".join(parts))
+    elif isinstance(summary, NetworkSummary):
+        parts = [f"{summary.addresses} address(es)"]
+        if summary.owners:
+            more = f" and {len(summary.owners) - 3} more" if len(summary.owners) > 3 else ""
+            parts.append(escape("; ".join(summary.owners[:3])) + more)
+        if summary.cves:
+            parts.append(f"[warn]Shodan lists {summary.cves} CVE(s) for {summary.exposed} of them[/warn]")
+        console.print("Networks: " + " · ".join(parts))
     elif isinstance(summary, MailSummary):
         style = {"protected": "ok", "partial": "warn"}.get(summary.verdict, "err")
         reason = f" — {summary.worst}" if summary.worst else ""
@@ -266,9 +275,12 @@ _SUMMARY_SEVERITIES = ("critical", "high", "medium", "low", "info")
 #: ``record.kind`` → the human label the summary counts it under.
 _ASSET_KINDS = (
     ("host", "hosts"),
+    ("dns", "resolve"),
     ("http", "live"),
     ("port", "ports"),
     ("service", "services"),
+    ("page", "pages"),
+    ("archive", "archived"),
     ("secret", "secrets"),
 )
 
@@ -288,7 +300,9 @@ def _asset_counts(records: list[ToolRecord]) -> dict[str, int]:
     """What the run found, by category — only the non-empty ones, in fixed order."""
     counts: dict[str, int] = {}
     for kind, label in _ASSET_KINDS:
-        found = sum(1 for record in records if getattr(record, "kind", "") == kind)
+        found = sum(
+            1 for record in records if getattr(record, "kind", "") == kind and not getattr(record, "archived", False)
+        )
         if found:
             counts[label] = found
     return counts

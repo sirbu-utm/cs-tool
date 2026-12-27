@@ -8,11 +8,12 @@ a host-only tool normalises its targets here.
 
 from __future__ import annotations
 
+import ipaddress
 from collections.abc import Iterable
 from fnmatch import fnmatchcase
 from urllib.parse import urlsplit
 
-__all__ = ["hostname_of", "in_scope"]
+__all__ = ["domain_of", "hostname_of", "in_scope"]
 
 
 def hostname_of(target: str) -> str:
@@ -31,6 +32,23 @@ def hostname_of(target: str) -> str:
         return parsed.hostname or target
     except ValueError:  # e.g. an invalid IPv6 literal
         return target
+
+
+def domain_of(target: str) -> str | None:
+    """The domain a pipeline's seed is about: ``example.com`` for ``https://www.example.com/x``;
+    ``None`` for an IP or a bare name."""
+    host = hostname_of(target.strip()).strip().rstrip(".").lower()
+    if "." not in host or "/" in host:
+        return None
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        return None
+    if host.startswith("www.") and host.count(".") >= 2:
+        host = host[4:]
+    return host
 
 
 def in_scope(target: str, excludes: Iterable[str]) -> bool:

@@ -22,14 +22,13 @@ DMARC's "organizational domain" fallback, approximated without a suffix list.
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import re
 from collections.abc import Awaitable, Callable
 
 import httpx
 
 from cyberfw.pipeline.schemas import MailSecurity, PostureFinding
-from cyberfw.tools.targets import hostname_of
+from cyberfw.tools.targets import domain_of as mail_domain
 
 __all__ = [
     "TOOL",
@@ -47,7 +46,7 @@ __all__ = [
 #: ``tool`` of the records this check emits.
 TOOL = "mailcheck"
 DOH_PROVIDERS = ("https://cloudflare-dns.com/dns-query", "https://dns.google/resolve")
-_RTYPES = {"TXT": 16, "MX": 15}
+_RTYPES = {"TXT": 16, "MX": 15, "PTR": 12}
 _POLICIES = ("none", "quarantine", "reject")
 _ENFORCING = ("quarantine", "reject")
 
@@ -104,22 +103,6 @@ def txt_text(data: str) -> str:
     if not parts:
         return data.strip()
     return "".join(_ESCAPE.sub(_unescape, part) for part in parts)
-
-
-def mail_domain(target: str) -> str | None:
-    """The domain to check for a pipeline seed; ``None`` for an IP or a bare name."""
-    host = hostname_of(target.strip()).strip().rstrip(".").lower()
-    if "." not in host or "/" in host:
-        return None
-    try:
-        ipaddress.ip_address(host)
-    except ValueError:
-        pass
-    else:
-        return None
-    if host.startswith("www.") and host.count(".") >= 2:
-        host = host[4:]
-    return host
 
 
 # -- parsing ------------------------------------------------------------------------

@@ -132,7 +132,7 @@ class TestDiscoverAndBuild:
 
         nodes = build("recon-to-vuln", pipelines_dir=tmp_path / "pipelines")
 
-        assert [n.tool for n in nodes] == ["subfinder", "httpx", "nuclei"]
+        assert [n.tool for n in nodes][:3] == ["subfinder", "dnsx", "httpx"]
 
     def test_unknown_name_lists_both_kinds(self, tmp_path: Path) -> None:
         _write(tmp_path, "ports-to-vuln", PORTS_TO_VULN)

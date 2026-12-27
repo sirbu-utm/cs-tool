@@ -28,6 +28,12 @@ __all__ = [
     "GitleaksResult",
     "GowitnessResult",
     "RustscanResult",
+    "KatanaResult",
+    "DnsxResult",
+    "UrlfinderResult",
+    "TlsxResult",
+    "TrufflehogResult",
+    "NetworkInfo",
     "SurfaceHost",
     "VirusTotalResult",
     "CveIntel",
@@ -72,7 +78,8 @@ class ToolRecord(BaseModel):
        The normalised object the finding relates to (host, URL or file path).
 
     .. attribute:: kind
-       One of ``host | port | http | fuzz | vuln | secret | screenshot | scan``.
+       One of ``host | dns | port | http | page | link | contact | archive | tls | fuzz |
+       vuln | secret | screenshot | scan | service | network``.
     """
 
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
@@ -155,6 +162,8 @@ class HttpxResult(ToolRecord):
     ``ip`` / ``a`` / ``aaaa`` / ``cname`` are what the name resolved to, ``cdn_name`` the
     CDN or WAF in front of it, ``body_fqdn`` and ``csp`` the hostnames the page and its
     Content-Security-Policy mention (``-extract-fqdn``) — see :mod:`cyberfw.posture.surface`.
+    ``favicon`` is the MurmurHash3 of the site's icon, the same on every server that runs
+    the same product.
     """
 
     url: str = ""
@@ -173,6 +182,10 @@ class HttpxResult(ToolRecord):
     cdn_type: ExtraText = ""
     body_fqdn: ExtraTexts = Field(default_factory=list)
     csp: ExtraMapping = Field(default_factory=dict)
+    favicon: ExtraText = ""
+    http2: bool = False
+    #: An address a web archive remembered, opened to see whether it still answers.
+    archived: bool = False
     tls: dict[str, Any] | None = None
 
     @classmethod
@@ -382,6 +395,165 @@ class NmapResult(ToolRecord):
     service_detail: str = ""
 
 
+# -- Katana --------------------------------------------------------------------
+class KatanaResult(ToolRecord):
+    """A page, file or API address the crawl reached: ``{"request": {...}, "response": {...}}``.
+
+    ``source`` is the page or script it was found in and ``found_in`` the place there
+    (``a href``, ``script src``; ``js regex`` for an address named in a script).
+    ``forms`` are the page's forms, ``{"method", "action", "parameters"}`` each.
+
+    Two more kinds tell what a page mentions, and their ``target`` is that page: ``link``,
+    with an address on another host in ``url`` (it was not opened), and ``contact``, with
+    the page's email addresses in ``emails``.
+    """
+
+    url: str = ""
+    method: ExtraText = ""
+    status_code: int = 0
+    content_type: ExtraText = ""
+    content_length: int = 0
+    tech: ExtraTexts = Field(default_factory=list)
+    forms: list[dict[str, Any]] = Field(default_factory=list)
+    source: ExtraText = ""
+    found_in: ExtraText = ""
+    emails: list[str] = Field(default_factory=list)
+    #: Where katana saved the response, for as long as the run lasts: a path on this
+    #: computer, so it never reaches a report.
+    stored: str = Field(default="", exclude=True, repr=False)
+
+    @classmethod
+    def from_json(cls, tool: str, text: str, lineno: int) -> KatanaResult:
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ParseError(f"[{tool}:{lineno}] invalid JSON: {exc}") from exc
+        request = as_mapping(as_mapping(data).get("request"))
+        response = as_mapping(as_mapping(data).get("response"))
+        url = _text(request.get("endpoint"))
+        if not url:
+            raise ParseError(f"[{tool}:{lineno}] expected a request with an endpoint")
+        stored = _text(response.pop("stored_response_path", ""))
+        emails = _texts(as_mapping(request.get("custom_fields")).get("email"))
+        kind, page = "page", url
+        if not response and as_mapping(data).get("error") == "out of scope":  # said of every page's emails too
+            kind, page = ("contact", url) if emails else ("link", _text(request.get("source")) or url)
+        headers = {name.lower().replace("_", "-"): value for name, value in as_mapping(response.get("headers")).items()}
+        forms = response.get("forms")
+        return cls(
+            tool=tool,
+            line_number=lineno,
+            raw=json.dumps(data, ensure_ascii=False),
+            target=page,
+            kind=kind,
+            url=url,
+            method=_text(request.get("method")),
+            status_code=as_int(response.get("status_code")),
+            content_type=_text(headers.get("content-type")).partition(";")[0].strip().lower(),
+            content_length=max(0, as_int(response.get("content_length"))),
+            tech=_texts(response.get("technologies")),
+            forms=[form for form in forms if isinstance(form, dict)] if isinstance(forms, list) else [],
+            source=_text(request.get("source")),
+            found_in=" ".join(part for part in (_text(request.get("tag")), _text(request.get("attribute"))) if part),
+            stored=stored,
+            emails=emails,
+        )
+
+
+# -- dnsx ----------------------------------------------------------------------
+class DnsxResult(ToolRecord):
+    """The DNS records of a name that resolves: ``{"host", "a", "aaaa", "cname", "mx", ...}``."""
+
+    host: str = ""
+    a: ExtraTexts = Field(default_factory=list)
+    aaaa: ExtraTexts = Field(default_factory=list)
+    cname: ExtraTexts = Field(default_factory=list)
+    mx: ExtraTexts = Field(default_factory=list)
+    ns: ExtraTexts = Field(default_factory=list)
+    txt: ExtraTexts = Field(default_factory=list)
+    caa: ExtraTexts = Field(default_factory=list)
+    detail: str = ""
+
+    @classmethod
+    def from_json(cls, tool: str, text: str, lineno: int) -> DnsxResult:
+        rec = cast("DnsxResult", super().from_json(tool, text, lineno))
+        rec.target = rec.host
+        rec.kind = "dns"
+        rec.detail = ", ".join([*rec.cname, *rec.a, *rec.aaaa])
+        return rec
+
+
+# -- urlfinder -----------------------------------------------------------------
+class UrlfinderResult(ToolRecord):
+    """An address a web archive remembers: ``{"url", "sources"}``. It was not opened,
+    and may be gone."""
+
+    url: str = ""
+    source: ExtraText = ""
+    sources: ExtraTexts = Field(default_factory=list)
+
+    @classmethod
+    def from_json(cls, tool: str, text: str, lineno: int) -> UrlfinderResult:
+        rec = cast("UrlfinderResult", super().from_json(tool, text, lineno))
+        rec.target = rec.url
+        rec.source = rec.source or ", ".join(rec.sources)
+        rec.kind = "archive"
+        return rec
+
+
+# -- tlsx ----------------------------------------------------------------------
+class TlsxResult(ToolRecord):
+    """What a server accepts over TLS on one port: ``{"host", "port", "version_enum",
+    "cipher_enum": [{"version", "ciphers": {"secure": [...], "weak": [...], "insecure": [...]}}]}``.
+
+    ``ciphers`` holds the suites as ``{version: {strength: [names]}}``; the suites of
+    TLS 1.3 cannot be asked for one by one, so it has none. The certificate the port
+    served stays in ``raw``, in the shape of httpx's (see :mod:`cyberfw.posture.tls`).
+    """
+
+    host: str = ""
+    ip: ExtraText = ""
+    port: ExtraText = ""
+    versions: list[str] = Field(default_factory=list)
+    ciphers: dict[str, dict[str, list[str]]] = Field(default_factory=dict)
+    detail: str = ""
+
+    @classmethod
+    def from_json(cls, tool: str, text: str, lineno: int) -> TlsxResult:
+        rec = cast("TlsxResult", super().from_json(tool, text, lineno))
+        data = json.loads(text)
+        rec.target = f"[{rec.host}]:{rec.port}" if ":" in rec.host else f"{rec.host}:{rec.port}"
+        rec.kind = "tls"
+        rec.versions = sorted({*_texts(data.get("version_enum")), *_texts(data.get("tls_version"))})
+        suites = data.get("cipher_enum")
+        for entry in map(as_mapping, suites if isinstance(suites, list) else []):
+            strengths = {str(name): _texts(found) for name, found in as_mapping(entry.get("ciphers")).items() if found}
+            if strengths:
+                rec.ciphers[_text(entry.get("version"))] = strengths
+        rec.detail = ", ".join(rec.versions)
+        return rec
+
+
+# -- TruffleHog ----------------------------------------------------------------
+class TrufflehogResult(ToolRecord):
+    """A key or password in a file. The fields are gitleaks' ones, so the report, SARIF,
+    the comparison and triage read both alike; built by the adapter's ``parse_output``.
+
+    ``file_path`` is the file's address on the site when katana downloaded it.
+    ``verified`` is always false: cyberfw never tries a key it finds.
+    """
+
+    rule_id: str = ""
+    description: str = ""
+    secret: str = ""
+    file_path: str = ""
+    line: str = ""
+    verified: bool = False
+    #: What TruffleHog read out of the key itself: its type, the account it belongs to.
+    facts: ExtraMapping = Field(default_factory=dict)
+    muted: dict[str, Any] | None = None  # see NucleiResult.muted
+
+
 class VirusTotalResult(ToolRecord):
     """VirusTotal reputation: ``{"target", "vt_kind", "malicious", "suspicious", ...}``.
 
@@ -408,6 +580,31 @@ class VirusTotalResult(ToolRecord):
         rec = cast("VirusTotalResult", super().from_json(tool, text, lineno))
         rec.kind = "reputation"
         return rec
+
+
+class NetworkInfo(ToolRecord):
+    """Whose network an address is in, and what Shodan already knows about it (kind
+    ``network``, target the address). Built by :mod:`cyberfw.posture.network`.
+
+    ``ports``, ``vulns`` and the rest are Shodan's last look at the address, days old,
+    with the CVEs guessed from versions: a hint, not a finding.
+    """
+
+    ip: str = ""
+    asn: str = ""
+    owner: str = ""
+    prefix: str = ""
+    country: str = ""
+    #: Whether Shodan has a record of the address at all.
+    in_shodan: bool = False
+    ports: list[int] = Field(default_factory=list)
+    vulns: list[str] = Field(default_factory=list)
+    cpes: list[str] = Field(default_factory=list)
+    hostnames: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list)
+    #: The address's own name, from reverse DNS.
+    ptr: list[str] = Field(default_factory=list)
+    detail: str = ""
 
 
 class SurfaceHost(ToolRecord):

@@ -103,3 +103,39 @@ def test_findings_look_like_nuclei_findings() -> None:
     assert data["template_id"] == "tls-cert-expiring"
     assert data["matched_at"] == data["target"] == "https://a.example.com"
     assert data["info"]["severity"] == "medium" and data["info"]["remediation"]
+
+
+def _tlsx(host: str, port: str = "443", *versions: str, insecure: tuple[str, ...] = (), **more: object) -> ToolRecord:
+    return validate_record("tlsx", json.dumps({
+        "host": host, "port": port, "tls_version": "tls12", "subject_cn": host, "issuer_cn": "R11",
+        "not_after": (NOW + timedelta(days=90)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "version_enum": list(versions), "cipher_enum": [{"version": "tls12", "ciphers": {"insecure": list(insecure)}}], **more,
+    }), 1)
+
+
+def test_tlsx_adds_the_certificates_of_ports_httpx_did_not_see() -> None:
+    records = [_httpx("a.example.com"), _tlsx("a.example.com"), _tlsx("mail.example.com", "993", self_signed=True)]
+
+    certs = tls.certificates(records)
+
+    assert [(cert.host, cert.port, cert.check) for cert in certs] == [
+        ("a.example.com", "443", "tlscheck"), ("mail.example.com", "993", "tlsx"),
+    ]
+    (found,) = tls.findings(certs, records, now=NOW)
+    # Under tlsx's name: in a run without tlsx it could not have been seen.
+    assert (found.tool, found.template_id, found.target) == ("tlsx", "tls-cert-self-signed", "mail.example.com:993")
+
+
+def test_what_a_server_accepts_besides_the_good_is_a_low_finding() -> None:
+    record = _tlsx("a.example.com", "443", "tls10", "tls11", "tls12", insecure=("TLS_RSA_WITH_RC4_128_SHA",))
+
+    found = tls.findings([], [record], now=NOW)
+
+    assert _ids(found) == {"tls-legacy-protocol": "low", "tls-broken-cipher": "low"}
+    assert found[0].name == "Server still accepts TLS 1.0 and TLS 1.1"
+    assert "RC4" in found[1].info["description"]
+
+
+def test_a_server_with_nothing_newer_is_the_old_protocol_check_s() -> None:
+    assert tls.findings([], [_tlsx("a.example.com", "443", "tls10", tls_version="tls10")], now=NOW) == []
+    assert tls.findings([], [_tlsx("a.example.com", "443", "tls12", "tls13")], now=NOW) == []

@@ -25,7 +25,7 @@ from cyberfw.core.sessions import open_session
 from cyberfw.core.workspace import open_manager
 from cyberfw.exceptions import CyberfwError, RegistryError
 from cyberfw.manager import ToolManager
-from cyberfw.pipeline.engine import Node, PipelineEngine, PipelineResult, StageEvent
+from cyberfw.pipeline.engine import Node, NodeResult, PipelineEngine, PipelineResult, StageEvent
 from cyberfw.pipeline.schemas import ToolRecord
 
 from .test_cli import _break_tool, _write_fake_binaries, _write_registry
@@ -81,7 +81,7 @@ def test_an_unknown_pipeline_is_a_registry_error(settings: Settings, manager: To
 def test_a_ready_pipeline_lists_its_stages_and_their_tools(settings: Settings, manager: ToolManager) -> None:
     prepared = prepare_pipeline("recon-to-vuln", "example.com", settings=settings, manager=manager)
 
-    assert [node.tool for node in prepared.nodes] == ["subfinder", "httpx", "nuclei"]
+    assert [node.tool for node in prepared.nodes] == ["subfinder", "httpx", "httpx", "nuclei"]
     assert prepared.states == {"subfinder": "ready", "httpx": "ready", "nuclei": "ready"}
     assert prepared.ready and prepared.blocking == [] and prepared.warnings == []
 
@@ -258,8 +258,9 @@ def test_a_plan_lists_each_stage_with_what_it_reads_and_its_tool_state(
 
     assert [(s.index, s.tool, s.stage, s.consumes, s.state) for s in plan.stages] == [
         (1, "subfinder", "subdomains", "seed", "ready"),
-        (2, "httpx", "live_http", "subdomains", "ready"),
-        (3, "nuclei", "vulns", "live_http", "not installed"),
+        (2, "httpx", "live_http", "seed, subdomains", "ready"),
+        (3, "httpx", "leads", "live_http", "ready"),
+        (4, "nuclei", "vulns", "live_http, leads", "not installed"),
     ]
     assert plan.blocking == (Blocker("vulns", "nuclei", "not installed"),) and not plan.ready
     assert (plan.name, plan.target, plan.warnings) == ("recon-to-vuln", "example.com", ())
@@ -304,3 +305,106 @@ def test_a_yaml_pipeline_warns_only_about_options_the_user_gave(
         manager.close()
 
     assert ("ignoring" in caplog.text) is warned
+
+
+# -- stages the pipeline can do without ------------------------------------------------
+_SITE = """\
+nodes:
+  - {tool: httpx, stage: live}
+  - {tool: subfinder, stage: crawl, input_from: live, optional: true}
+  - {tool: nuclei, stage: vulns, input_from: [live, crawl]}
+  - {tool: ffuf, stage: secrets, input_from: crawl, optional: true}
+"""
+
+
+@pytest.fixture
+def site_pipeline(settings: Settings) -> str:
+    settings.pipelines_dir.mkdir()
+    (settings.pipelines_dir / "site.yaml").write_text(_SITE, encoding="utf-8")
+    return "site"
+
+
+def _reads(prepared: PreparedPipeline) -> dict[str, str]:
+    return {stage.stage: stage.consumes for stage in plan_of(prepared).stages}
+
+
+def test_a_plan_names_every_stage_a_stage_reads(settings: Settings, manager: ToolManager, site_pipeline: str) -> None:
+    prepared = prepare_pipeline(site_pipeline, "example.com", settings=settings, manager=manager)
+
+    assert _reads(prepared) == {"live": "seed", "crawl": "live", "vulns": "live, crawl", "secrets": "crawl"}
+
+
+def test_an_optional_stage_without_its_tool_is_left_out_with_what_reads_only_it(
+    settings: Settings, manager: ToolManager, site_pipeline: str
+) -> None:
+    (settings.tools_dir / "subfinder").unlink()
+
+    prepared = prepare_pipeline(site_pipeline, "example.com", settings=settings, manager=manager)
+
+    assert prepared.ready and _reads(prepared) == {"live": "seed", "vulns": "live"}
+    assert prepared.warnings == [
+        "subfinder is not installed, so the crawl and secrets stages are left out: run `cyberfw init subfinder`"
+    ]
+
+
+def test_an_optional_tool_the_registry_does_not_list_is_left_out_without_a_word(
+    settings: Settings, manager: ToolManager
+) -> None:
+    prepared = prepare_pipeline("recon-to-vuln", "example.com", settings=settings, manager=manager)
+
+    assert "katana" not in manager.registry.names()
+    assert _reads(prepared) == {
+        "subdomains": "seed", "live_http": "seed, subdomains", "leads": "live_http", "vulns": "live_http, leads",
+    }
+    assert prepared.warnings == []
+
+
+@pytest.mark.parametrize("name", ["subfinder", "crawl"], ids=["by tool", "by stage"])
+def test_a_stage_can_be_skipped(settings: Settings, manager: ToolManager, site_pipeline: str, name: str) -> None:
+    prepared = prepare_pipeline(site_pipeline, "example.com", settings=settings, manager=manager, skip=[name])
+
+    assert _reads(prepared) == {"live": "seed", "vulns": "live"} and prepared.warnings == []
+
+
+@pytest.mark.parametrize("name", ["nuclei", "no-such-tool"])
+def test_a_stage_the_pipeline_needs_cannot_be_skipped(
+    settings: Settings, manager: ToolManager, site_pipeline: str, name: str
+) -> None:
+    with pytest.raises(RegistryError, match=f"cannot skip '{name}'.*can do without ffuf, subfinder"):
+        prepare_pipeline(site_pipeline, "example.com", settings=settings, manager=manager, skip=[name])
+
+
+def test_a_required_stage_left_with_nothing_to_read_is_an_error(settings: Settings, manager: ToolManager) -> None:
+    settings.pipelines_dir.mkdir()
+    (settings.pipelines_dir / "odd.yaml").write_text(
+        "nodes:\n  - {tool: httpx, stage: live, optional: true}\n  - {tool: nuclei, stage: vulns}\n", encoding="utf-8"
+    )
+
+    with pytest.raises(RegistryError, match="'vulns' reads only live"):
+        prepare_pipeline("odd", "example.com", settings=settings, manager=manager, skip=["httpx"])
+
+
+def test_what_a_tool_says_about_its_run_is_passed_on() -> None:
+    result = PipelineResult(nodes=[NodeResult(node=Node(tool="urlfinder", stage="archive"), notes=["an archive is down"])])
+    seen = Recorder()
+
+    scan.send_tool_notes(result, seen)
+
+    assert seen.notes == [Note("warn", "urlfinder: an archive is down")]
+
+
+def test_a_second_stage_of_a_needed_tool_is_skipped_by_its_own_name(settings: Settings, manager: ToolManager) -> None:
+    def prepare(name: str) -> PreparedPipeline:
+        return prepare_pipeline("recon-to-vuln", "example.com", settings=settings, manager=manager, skip=[name])
+
+    assert "leads" not in _reads(prepare("leads"))
+    with pytest.raises(RegistryError, match="cannot skip 'httpx': this pipeline can do without dnsx, katana, leads"):
+        prepare("httpx")
+
+
+def test_a_needed_tool_that_is_missing_blocks_and_is_not_warned_of_as_well(settings: Settings, manager: ToolManager) -> None:
+    (settings.tools_dir / "httpx").unlink()
+
+    prepared = prepare_pipeline("recon-to-vuln", "example.com", settings=settings, manager=manager)
+
+    assert prepared.blocking == [("live_http", "httpx", "not installed")] and prepared.warnings == []

@@ -359,6 +359,11 @@ def test_records_validate_against_the_model_each_tool_s_description_names() -> N
         "nuclei": "NucleiResult",
         "gitleaks": "GitleaksResult",
         "gowitness": "GowitnessResult",
+        "katana": "KatanaResult",
+        "dnsx": "DnsxResult",
+        "urlfinder": "UrlfinderResult",
+        "tlsx": "TlsxResult",
+        "trufflehog": "TrufflehogResult",
         "virustotal": "VirusTotalResult",
     }
     assert all(MODELS[name] is tool.record for name, tool in BUILTIN.items())

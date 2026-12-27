@@ -100,6 +100,7 @@ def _resolve_vt_key(settings: Settings, choice: bool | None) -> str | None:
 
 #: Steps that show a live activity line while they run: its label and detail.
 _ACTIVITIES = {
+    "network": ("Networks", "owners · Shodan InternetDB"),
     "mail": ("Email {subject}", "SPF · DMARC · MX"),
     "takeover": ("Subdomain takeover", "dangling CNAMEs"),
     "intel": ("Rating CVEs", "KEV · EPSS · Exploit-DB"),
@@ -255,13 +256,13 @@ def run_cmd(
     ] = "",
     rate_limit: Annotated[
         int | None,
-        typer.Option("--rate-limit", min=1, help="Max requests/sec for nuclei/httpx/naabu/ffuf (overrides the setting)."),
+        typer.Option("--rate-limit", min=1, help="Max requests/sec for nuclei/httpx/katana/naabu/ffuf (overrides the setting)."),
     ] = None,
     show_secrets: Annotated[
         bool,
         typer.Option(
             "--show-secrets",
-            help="Keep raw secret values in gitleaks output (default: redacted). Affects gitleaks only.",
+            help="Keep raw secret values in gitleaks and trufflehog output (default: redacted).",
         ),
     ] = False,
     verbose: VerboseOption = False,
@@ -359,7 +360,8 @@ def pipeline_cmd(
         list[str] | None,
         typer.Option(
             "--skip",
-            help="Leave out a stage the pipeline can do without, by tool or stage name; repeatable.",
+            help="Leave out a stage the pipeline can do without, by tool or stage name; repeatable. "
+            "In recon-to-vuln: dnsx, urlfinder, katana (and with it trufflehog), tlsx, trufflehog, leads.",
         ),
     ] = None,
     wordlist: Annotated[str | None, typer.Option("--wordlist", "-w", help="Wordlist for the Ffuf stage (required with --ffuf).")] = None,
@@ -414,6 +416,15 @@ def pipeline_cmd(
             "only public feeds are queried, never the target.",
         ),
     ] = True,
+    network: Annotated[
+        bool,
+        typer.Option(
+            "--network/--no-network",
+            help="Look up who owns the network of each address found, and which ports and CVEs "
+            "Shodan's free InternetDB already lists for it. No keys; the public addresses are sent "
+            "to Shodan and a DNS-over-HTTPS resolver — the target is not contacted.",
+        ),
+    ] = True,
     mail: Annotated[
         bool,
         typer.Option(
@@ -466,7 +477,7 @@ def pipeline_cmd(
     ] = "",
     rate_limit: Annotated[
         int | None,
-        typer.Option("--rate-limit", min=1, help="Max requests/sec for nuclei/httpx/naabu/ffuf (overrides the setting)."),
+        typer.Option("--rate-limit", min=1, help="Max requests/sec for nuclei/httpx/katana/naabu/ffuf (overrides the setting)."),
     ] = None,
     exclude: Annotated[
         list[str] | None,
@@ -563,7 +574,7 @@ def pipeline_cmd(
         outcome = run_pipeline(
             name, target, settings=settings, ffuf=ffuf, wordlist=wordlist, gowitness=gowitness,
             max_httpx=max_httpx, severity=severity, tags=tags, rate_limit=rate_limit, exclude=exclude or [],
-            skip=skip or [], mail=mail, takeover=takeover, intel=intel, vt_key=vt_key, vt_limit=vt_limit, baseline=baseline,
+            skip=skip or [], network=network, mail=mail, takeover=takeover, intel=intel, vt_key=vt_key, vt_limit=vt_limit, baseline=baseline,
             compare=not no_baseline, session=session, save=_decide, force_start=force_start, observer=observer,
         )
     except RegistryError as exc:
