@@ -6,6 +6,8 @@ the section gets a number and a date, and a GitHub release publishes it to PyPI.
 
 ## [Unreleased]
 
+## [2.2.0] — 2026-12-27
+
 ### Added
 - `full-scan`, a pipeline of all fourteen tools: subdomains, DNS and web archives, the
   common ports with naabu and all 65,535 with rustscan, services, sites, a crawl, TLS,
