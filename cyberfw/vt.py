@@ -11,8 +11,8 @@ header and is resolved from, in order:
 
 When none is found and the console is interactive, :func:`resolve_or_prompt`
 shows a short guide and asks for the key once, saving it to the workspace
-``.env`` so later runs pick it up automatically. In a non-interactive run (the
-bot's subprocess, CI, a pipe) it never prompts — enrichment is simply skipped.
+``.env`` so later runs pick it up automatically. In a non-interactive run (a
+script's subprocess, CI, a pipe) it never prompts — enrichment is simply skipped.
 """
 
 from __future__ import annotations
@@ -198,7 +198,7 @@ def resolve_or_prompt(
 ) -> str | None:
     """Resolve a key; if none and ``interactive``, show the guide and ask once.
 
-    A non-interactive caller (the bot, CI, a pipe) never prompts — it gets the
+    A non-interactive caller (a script, CI, a pipe) never prompts — it gets the
     resolved key or ``None`` and the caller skips VirusTotal.
     """
     key = resolve_api_key(explicit, environ=environ)

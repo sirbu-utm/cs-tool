@@ -49,9 +49,11 @@ id_ed25519
 id_ed25519.*
 *.ovpn
 
-# Telegram bot runtime state (scan history DB)
+# Local databases
 *.sqlite3
-bot-scans.sqlite3
+
+# Kept on this machine only, not part of the repository
+/bot/
 
 # Local handoff / scratch files
 PROGRESS.md

@@ -30,7 +30,7 @@ def vt_cmd(
         typer.Option("--api-key", help="VirusTotal key (else from env / ~/.vt.toml / prompt)."),
     ] = None,
     json_out: Annotated[
-        bool, typer.Option("--json", help="Print the result as one JSON line (for scripts / the bot).")
+        bool, typer.Option("--json", help="Print the result as one JSON line (for scripts).")
     ] = False,
 ) -> None:
     """Look up a target's reputation on VirusTotal, using your own free API key."""

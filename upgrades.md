@@ -4,7 +4,7 @@ Date: October 28, 2026. State reviewed: `3e251e3`.
 
 **Status as of November 1, 2026 (`72f744a`): all 12 items are fixed; the commit with the fix is given under each item, each came with its own regression tests, and CI checked them on Linux, macOS and Windows.** The `file:line` references below, like the closing section about the checks, describe the state of `3e251e3`, before the fixes.
 
-This is a review of the project as a whole, not of the regressions of a single diff. The scope is the CLI, the Python API, the pipeline core, the adapters, plugins, tool installation and reports. The Telegram bot is out of scope.
+This is a review of the project as a whole, not of the regressions of a single diff. The scope is the CLI, the Python API, the pipeline core, the adapters, plugins, tool installation and reports.
 
 Below are specific problems confirmed by reading the calling code and by local reproductions. P1 — fix first; P2 — fix in due course.
 

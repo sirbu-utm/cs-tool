@@ -27,7 +27,7 @@ def test_resolve_reads_vt_toml_last(tmp_path: Path) -> None:
 
 def test_persist_to_env_adds_then_replaces(tmp_path: Path) -> None:
     env_file = tmp_path / ".env"
-    env_file.write_text("BOT_TOKEN=x\n", encoding="utf-8")
+    env_file.write_text("OTHER_SETTING=x\n", encoding="utf-8")
     vt._persist_to_env(env_file, "KEY1")
     assert "CYBERFW_VT_API_KEY=KEY1" in env_file.read_text(encoding="utf-8")
     vt._persist_to_env(env_file, "KEY2")
