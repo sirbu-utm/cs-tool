@@ -49,7 +49,8 @@ def prepare_cmd() -> None:
 
 
 def _ensure_tools() -> None:
-    """Install every missing tool automatically before showing the launcher."""
+    """Install every missing tool, and a browser for the screenshots when the computer has
+    none, automatically before showing the launcher."""
     settings, manager = _bootstrap()
     lock_existed = manager.lock_path.exists()
     try:
@@ -58,9 +59,8 @@ def _ensure_tools() -> None:
             for name in manager.registry.names()
             if not manager.is_installed(name) and manager.fetchable(name)
         ]
-        if not missing:
-            return
-        console.print(f"[info]Preparing {len(missing)} tool(s) automatically...[/info]")
+        if missing:
+            console.print(f"[info]Preparing {len(missing)} tool(s) automatically...[/info]")
         for name in missing:
             source = _tool_source(manager, name)
             console.print(f"[info]fetching[/info] {name} ({source}) ...")
@@ -72,9 +72,29 @@ def _ensure_tools() -> None:
                 console.print(f"[err]  failed {name}:[/err] {escape(str(exc))}")
             else:
                 console.print(f"[ok]  ready {name} v{result.version}[/ok]")
-        _report_lock_additions(manager, existed=lock_existed)
+        if missing:
+            _report_lock_additions(manager, existed=lock_existed)
+        _ensure_browser(manager, settings)
     finally:
         manager.close()
+
+
+def _ensure_browser(manager: ToolManager, settings: Settings) -> None:
+    """Fetch a portable Chromium for gowitness when there is no Chrome to use."""
+    if "gowitness" not in manager.registry.names() or not manager.is_installed("gowitness"):
+        return
+    if manager.adapter_class("gowitness").missing_requirement(settings.tools_dir) is None:
+        return
+    console.print("[info]fetching[/info] chromium (Chrome for Testing) ...")
+    try:
+        with motion.Activity(console, "Fetching chromium", animate=settings.animations, detail="Chrome for Testing"):
+            result = manager.install_chromium()
+    except ChromiumUnsupportedError as exc:  # said at every start until there is one: it is why there are no screenshots
+        console.print(f"[muted]  no screenshots: {escape(str(exc))}[/muted]")
+    except CyberfwError as exc:
+        console.print(f"[err]  failed chromium:[/err] {escape(str(exc))}")
+    else:
+        console.print(f"[ok]  ready chromium v{result.version}[/ok]")
 
 
 # -- commands --------------------------------------------------------------------

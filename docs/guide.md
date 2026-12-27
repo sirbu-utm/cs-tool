@@ -26,7 +26,8 @@ The launcher automatically:
 
 1. installs `uv` if it is missing;
 2. syncs the Python dependencies without asking for confirmation;
-3. downloads the missing tools for the current OS and architecture;
+3. downloads the missing tools for the current OS and architecture, and a portable
+   Chromium for the screenshots when there is no Chrome (some 650 MB in all);
 4. opens the interactive menu **in a clean window**.
 
 Installation and checks run in the launch window, and the interface opens

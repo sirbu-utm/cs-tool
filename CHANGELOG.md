@@ -7,6 +7,8 @@ the section gets a number and a date, and a GitHub release publishes it to PyPI.
 ## [Unreleased]
 
 ### Added
+- The first start of `./cstool` or `cstool.bat` also brings a browser for the screenshots
+  when the computer has no Chrome; only `cyberfw init` did.
 - On Windows nmap installs by itself: with no nmap on `PATH`, `cyberfw init` and the
   launcher fetch the portable 7.92 from nmap.org into `tools_bin/nmap/` and check its
   SHA-256. No administrator rights are needed. On Linux it still comes from the

@@ -3049,6 +3049,43 @@ class TestInitLockMessages:
         assert "Added pinme to tools.lock" in _one_line(result.stdout)
         assert "commit" in result.stdout
 
+    @pytest.mark.parametrize(
+        ("has_chrome", "error", "said"),
+        [
+            (False, None, "ready chromium v131"),
+            (True, None, None),
+            (False, "ChromiumUnsupportedError", "no screenshots: no build [x]"),
+            (False, "DownloadError", "failed chromium: no build [x]"),
+        ],
+        ids=["none on the computer", "one is there", "no build for the platform", "download fails"],
+    )
+    def test_the_launcher_brings_a_browser_when_there_is_none(
+        self, fake_github: object, monkeypatch: pytest.MonkeyPatch, has_chrome: bool, error: str | None, said: str | None
+    ) -> None:
+        from types import SimpleNamespace
+
+        from cyberfw import exceptions
+        from cyberfw.manager import ToolManager
+        from cyberfw.tools import gowitness
+
+        def install(self: ToolManager, *, force: bool = False) -> object:
+            if error is not None:
+                raise getattr(exceptions, error)("no build [x]")
+            return SimpleNamespace(version="131", up_to_date=False)
+
+        monkeypatch.setattr(ToolManager, "install_chromium", install)
+        monkeypatch.setattr(gowitness, "_find_chrome", lambda *_: "chrome" if has_chrome else None)
+        (Path.cwd() / "registry.yaml").write_text(
+            "gowitness:\n  repo: org/gowitness\n  asset_patterns: []\n  binary: gowitness\n", encoding="utf-8"
+        )
+        monkeypatch.setattr(ToolManager, "is_installed", lambda self, name: True)
+
+        with cli.console.capture() as captured:
+            cli._ensure_tools()
+
+        text = _one_line(captured.get())
+        assert (said in text) if said else "chromium" not in text
+
     def test_the_launcher_names_what_it_added_to_the_lock(self, fake_github: object) -> None:
 
         (Path.cwd() / "registry.yaml").write_text(
