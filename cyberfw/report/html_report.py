@@ -635,6 +635,8 @@ def _secrets_section(records: list[ToolRecord]) -> str:
         if served
         else ""
     )
+    if any(str(getattr(record, "secret", "") or "REDACTED") != "REDACTED" for record in records):
+        hint += "<p>The values are here as they were found: whoever gets this report gets the keys.</p>"
     return hint + _secrets_table(records)
 
 

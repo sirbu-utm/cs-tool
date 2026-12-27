@@ -134,9 +134,10 @@ class Settings(BaseSettings):
         description="Largest size (bytes) a downloaded tool archive may extract to.",
     )
     redact_secrets: bool = Field(
-        default=True,
-        description="Redact secret values gitleaks finds (in reports and the context store). "
-        "Set false (or pass --show-secrets to `run`) to keep the raw values.",
+        default=False,
+        description="Replace the keys and passwords gitleaks and trufflehog find with REDACTED, on the "
+        "screen, in the reports and in the context store. Off: they are kept as they are. "
+        "--show-secrets / --hide-secrets decide for one run.",
     )
 
     @field_validator("log_level", mode="before")

@@ -54,6 +54,7 @@ from cyberfw.ui import (
     pip_word,
     record_detail,
     record_style,
+    secret_value,
     state_style,
 )
 
@@ -362,7 +363,35 @@ def _findings_pane(records: list[ToolRecord]) -> Pane | None:
                 _severity_cell(severity), PathText(record.target, style=record_style(record)), Text(name, style="white")
             )
         lines.append(table)
+    lines += _found_keys(records)
     return Pane(Group(*lines), title="Findings", pad=2) if lines else None
+
+
+#: How many of the keys found the closing frame lists.
+_KEYS_SHOWN = 5
+
+
+def _found_keys(records: list[ToolRecord]) -> list[RenderableType]:
+    """The keys and passwords found, with the rule, the value and the place. One that both
+    gitleaks and trufflehog know is listed once."""
+    keys: dict[tuple[str, str, str], ToolRecord] = {}
+    for record in records:
+        if record.kind == "secret" and not getattr(record, "muted", None):
+            value, line = str(getattr(record, "secret", "") or ""), str(getattr(record, "line", "") or "")
+            keys.setdefault((record.target, line, value), record)
+    if not keys:
+        return []
+    table = Table.grid(padding=(0, 2))
+    table.add_column(no_wrap=True)  # rule
+    table.add_column(overflow="fold")  # value
+    table.add_column(overflow="fold")  # place
+    for (target, line, _), record in list(keys.items())[:_KEYS_SHOWN]:
+        rule = str(getattr(record, "rule_id", "") or "key")
+        place = f"{target}, line {line}" if line else target
+        table.add_row(Text(rule, style="warn"), Text(secret_value(record), style="bold white"), Text(place, style="muted"))
+    more = len(keys) - _KEYS_SHOWN
+    rest = [Text(f"+{more} more in the report", style="muted")] if more > 0 else []
+    return [Text(""), Text("Keys and passwords", style="accent"), table, *rest]
 
 
 def _run_summary(

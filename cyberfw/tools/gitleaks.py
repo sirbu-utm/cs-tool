@@ -11,7 +11,7 @@ Targets gitleaks v8.x, whose scanning commands are ``dir`` (files) and ``git``
 * ``-r -`` streams the report to stdout,
 * ``--exit-code 0`` keeps a *successful* scan that found leaks from looking like
   a crash (gitleaks otherwise exits 1 when it finds secrets),
-* ``--redact`` (unless ``redact_secrets`` is off) makes gitleaks replace the
+* ``--redact`` (when ``redact_secrets`` is on) makes gitleaks replace the
   secret value with ``REDACTED`` in its own output, so a live credential is
   never written to the reports the framework keeps or sends,
 * a repository is then read once more with ``git``, through its whole history: a key
@@ -83,7 +83,7 @@ class GitleaksTool(BaseTool):
     def parse_output(self, text: str) -> list[ToolRecord]:
         """Parse gitleaks' JSON-array report into one record per finding.
 
-        With ``redact_secrets`` on (the default) the secret is scrubbed here too,
+        With ``redact_secrets`` on the secret is scrubbed here too,
         not only at the tool: a gitleaks that ignores ``--redact``, or a future
         output change, must never leave a live credential in ``secret`` or in the
         ``raw`` line the context store and reports persist.

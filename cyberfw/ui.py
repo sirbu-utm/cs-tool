@@ -525,8 +525,22 @@ def record_style(record: ToolRecord) -> str:
     return STATUS_STYLES.get(leading, NEUTRAL_STYLE)
 
 
+#: How much of a found key fits a line; the reports have all of it.
+_KEY_WIDTH = 60
+
+
+def secret_value(record: ToolRecord) -> str:
+    """The key or password of a finding on one line: a private key has many."""
+    value = " ".join(str(getattr(record, "secret", "") or "").split())
+    return value if len(value) <= _KEY_WIDTH else f"{value[: _KEY_WIDTH - 1]}…"
+
+
 def record_detail(record: ToolRecord) -> str:
-    """Short human detail for a records table (severity / ports / title / ...)."""
+    """Short human detail for a records table (severity / ports / title / ...); of a key found
+    in a file, the rule that knew it and the key."""
+    if record.kind == "secret":
+        rule = str(getattr(record, "rule_id", "") or getattr(record, "description", "") or "")
+        return "  ".join(part for part in (rule, secret_value(record)) if part)
     for key in _DETAIL_FIELDS:
         value = getattr(record, key, None)
         if value:

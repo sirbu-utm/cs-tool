@@ -248,13 +248,15 @@ Other tools come as plugins — see "Plugins".
 example `C:\Projects\app` or `/home/user/app`. In the `full-scan` pipeline that is the
 folder of the pages katana downloaded, and a finding names the page's address.
 
-Found secrets are **redacted by default**: gitleaks runs with `--redact`, and
-the framework also replaces the value with `REDACTED` while parsing, so a live
-key ends up neither in `report.json`/`report.html` nor in the session JSONL. To
-get the raw values (for example, to check a false positive), pass
-`cyberfw run gitleaks --show-secrets` or set `redact_secrets: false` /
-`CYBERFW_REDACT_SECRETS=false`. The same goes for `trufflehog`, which cannot hide
-them itself: cyberfw does it before a line is shown or kept.
+The keys and passwords that `gitleaks` and `trufflehog` find are **shown and saved as they
+are**: in the closing summary (the first five), in `report.html` and `report.json`, and in the
+session's JSONL files. Whoever gets such a report gets the keys, so think before you send
+one, and keep `reports/` out of a repository. The SARIF and CSV exports have the rule and the
+place, never the value.
+
+To have `REDACTED` in their place, pass `--hide-secrets` to `pipeline` or `run`, or set
+`redact_secrets: true` / `CYBERFW_REDACT_SECRETS=true`; `--show-secrets` overrides that for
+one run. The value is then replaced before a line is shown or kept, and cannot be had back.
 
 `trufflehog` always runs with `--no-verification`. Without it, it would log in with
 every key it finds, at the service the key belongs to. So a key in the report may be
@@ -1011,6 +1013,9 @@ animations: true
 # Logging
 log_level: INFO       # DEBUG / INFO / WARNING / ERROR
 log_to_file: true     # whether to write diagnostics to logs/cyberfw.log
+
+# true: put REDACTED in place of the keys and passwords gitleaks and trufflehog find
+redact_secrets: false
 
 # Wordlist for Ffuf. Not set — the bundled wordlists/common.txt is used,
 # so --ffuf and `run ffuf` work out of the box; you can set your own here.

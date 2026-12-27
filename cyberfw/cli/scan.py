@@ -237,6 +237,26 @@ StallTimeoutOption = Annotated[
 ]
 
 
+ShowSecretsOption = Annotated[
+    bool | None,
+    typer.Option(
+        "--show-secrets/--hide-secrets",
+        help="Show and save the keys and passwords gitleaks and trufflehog find, or put REDACTED in "
+        "their place. Default: shown, unless the `redact_secrets` setting is on.",
+    ),
+]
+
+
+def _for_this_run(settings: Settings, *, stall_timeout: float | None, show_secrets: bool | None) -> Settings:
+    """The settings with what the command line says instead, where it says anything."""
+    changes: dict[str, object] = {}
+    if stall_timeout is not None:
+        changes["stall_timeout"] = stall_timeout
+    if show_secrets is not None:
+        changes["redact_secrets"] = not show_secrets
+    return settings.model_copy(update=changes) if changes else settings
+
+
 @app.command("run")
 def run_cmd(
     tool: Annotated[str, typer.Argument(help="Tool name from registry.yaml (e.g. subfinder).")],
@@ -270,13 +290,7 @@ def run_cmd(
         typer.Option("--rate-limit", min=1, help="Max requests/sec for nuclei/httpx/katana/naabu/ffuf (overrides the setting)."),
     ] = None,
     stall_timeout: StallTimeoutOption = None,
-    show_secrets: Annotated[
-        bool,
-        typer.Option(
-            "--show-secrets",
-            help="Keep raw secret values in gitleaks and trufflehog output (default: redacted).",
-        ),
-    ] = False,
+    show_secrets: ShowSecretsOption = None,
     verbose: VerboseOption = False,
 ) -> None:
     """Run a single registered tool and print its records to the screen."""
@@ -287,11 +301,7 @@ def run_cmd(
         _checked_session(session)
 
     settings = _setup(verbose=verbose)
-    if stall_timeout is not None:
-        settings = settings.model_copy(update={"stall_timeout": stall_timeout})
-    if show_secrets:
-        settings = settings.model_copy(update={"redact_secrets": False})
-        console.print("[warn]--show-secrets: raw secret values will be printed and saved unredacted.[/warn]")
+    settings = _for_this_run(settings, stall_timeout=stall_timeout, show_secrets=show_secrets)
     hosts = _read_hosts(list_file) if list_file is not None else []
     from_list = f"{len(hosts)} host(s) from {list_file}"
     target_label = f"{target} + {from_list}" if target and list_file is not None else target or from_list
@@ -499,6 +509,7 @@ def pipeline_cmd(
         typer.Option("--exclude", help="Hostname glob to keep out of scope; repeatable. A discovered host matching any is not scanned."),
     ] = None,
     stall_timeout: StallTimeoutOption = None,
+    show_secrets: ShowSecretsOption = None,
     plan: Annotated[
         bool,
         typer.Option("--plan", help="Print the stage graph and pre-flight, then exit without scanning (a dry run)."),
@@ -537,8 +548,7 @@ def pipeline_cmd(
         _checked_session(session)
 
     settings = _setup(verbose=verbose)
-    if stall_timeout is not None:
-        settings = settings.model_copy(update={"stall_timeout": stall_timeout})
+    settings = _for_this_run(settings, stall_timeout=stall_timeout, show_secrets=show_secrets)
     # Resolve the VirusTotal key up front (and prompt if needed) before the live
     # view takes over the terminal — a prompt and a Live render cannot coexist.
     # A --plan dry run scans nothing, so it never prompts for a key.

@@ -8,8 +8,8 @@ response headers in the same file, and a session cookie there is not a leaked ke
 ``--no-verification`` is not negotiable: TruffleHog would otherwise log in with every key
 it finds, at the service it belongs to, with somebody else's credentials.
 
-TruffleHog cannot be told to hide what it finds, so with ``redact_secrets`` on (the
-default) :meth:`TrufflehogTool.clean_line` does it, before anything shows or keeps the line.
+TruffleHog cannot be told to hide what it finds, so with ``redact_secrets`` on
+:meth:`TrufflehogTool.clean_line` does it, before anything shows or keeps the line.
 """
 
 from __future__ import annotations

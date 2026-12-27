@@ -19,13 +19,14 @@ from pathlib import Path
 from typing import ClassVar
 
 import pytest
-from rich.console import Console
+from rich.console import Console, Group
 from rich.text import Text
 from typer.testing import CliRunner
 
 from cyberfw import completion
 from cyberfw.logging import THEME
-from cyberfw.ui import TOOL_GUIDES, banner, tool_guide
+from cyberfw.pipeline.schemas import ToolRecord, TrufflehogResult
+from cyberfw.ui import TOOL_GUIDES, banner, record_detail, secret_value, tool_guide
 
 from ._cli import cli, patch_cli
 
@@ -1629,7 +1630,7 @@ class TestPipelinePreFlight:
 
 
 class TestShowSecrets:
-    """gitleaks secrets are redacted in what a run keeps unless --show-secrets is passed."""
+    """The keys gitleaks finds are shown and kept, unless they are to be hidden."""
 
     @staticmethod
     def _install_gitleaks(root: Path) -> None:
@@ -1649,28 +1650,81 @@ class TestShowSecrets:
         return "".join(path.read_text(encoding="utf-8") for path in sorted((root / "reports" / session).iterdir())
                        if path.suffix in (".jsonl", ".json", ".html"))
 
-    def test_a_secret_is_redacted_in_the_records_and_both_reports_by_default(self, tmp_path: Path) -> None:
+    _RUN: ClassVar[list[str]] = ["run", "gitleaks", "--save", "--session", "gl", "-t"]
+
+    def test_a_key_is_shown_and_saved(self, tmp_path: Path) -> None:
         self._install_gitleaks(tmp_path)
 
-        result = runner.invoke(app, ["run", "gitleaks", "-t", str(tmp_path), "--save", "--session", "gl"])
+        result = runner.invoke(app, [*self._RUN, str(tmp_path)])
 
         assert result.exit_code == 0, result.stdout
-        assert (tmp_path / "reports" / "gl" / "report.html").is_file()
+        assert "AKIALIVEKEY123" in result.stdout
+        for name in ("gitleaks.jsonl", "report.json", "report.html"):
+            assert "AKIALIVEKEY123" in (tmp_path / "reports" / "gl" / name).read_text(encoding="utf-8"), name
+        assert "whoever gets this report gets the keys" in self._kept(tmp_path, "gl")
+
+    @pytest.mark.parametrize("how", ["flag", "setting"])
+    def test_a_key_can_be_hidden_everywhere(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str) -> None:
+        self._install_gitleaks(tmp_path)
+        if how == "setting":
+            monkeypatch.setenv("CYBERFW_REDACT_SECRETS", "true")
+
+        result = runner.invoke(app, [*self._RUN, str(tmp_path), *(["--hide-secrets"] if how == "flag" else [])])
+
+        assert result.exit_code == 0, result.stdout
         kept = self._kept(tmp_path, "gl")
-        assert "AKIALIVEKEY123" not in kept
-        assert "REDACTED" in kept
-        assert "AKIALIVEKEY123" not in result.stdout
+        assert "AKIALIVEKEY123" not in kept + result.stdout
+        assert "REDACTED" in kept and "whoever gets this report" not in kept
 
-    def test_show_secrets_keeps_the_value_and_says_so(self, tmp_path: Path) -> None:
+    def test_the_flag_outweighs_the_setting(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         self._install_gitleaks(tmp_path)
+        monkeypatch.setenv("CYBERFW_REDACT_SECRETS", "true")
 
-        result = runner.invoke(
-            app, ["run", "gitleaks", "-t", str(tmp_path), "--save", "--session", "gl", "--show-secrets"]
-        )
+        result = runner.invoke(app, [*self._RUN, str(tmp_path), "--show-secrets"])
+
+        assert "AKIALIVEKEY123" in result.stdout and "AKIALIVEKEY123" in self._kept(tmp_path, "gl")
+
+    @pytest.mark.parametrize(("flags", "shown"), [([], True), (["--hide-secrets"], False)], ids=["default", "hidden"])
+    def test_a_pipeline_lists_the_keys_at_its_end(self, tmp_path: Path, flags: list[str], shown: bool) -> None:
+        self._install_gitleaks(tmp_path)
+        TestYamlPipelines._write_pipeline(tmp_path, "leaks", "nodes:\n  - tool: gitleaks\n    stage: leaks\n")
+
+        result = runner.invoke(app, ["pipeline", "leaks", "-t", str(tmp_path), "--session", "p", "--no-vt", "--report", *flags])
 
         assert result.exit_code == 0, result.stdout
-        assert "AKIALIVEKEY123" in (tmp_path / "reports" / "gl" / "gitleaks.jsonl").read_text(encoding="utf-8")
-        assert "--show-secrets" in result.stdout
+        assert "Keys and passwords" in result.stdout and "/x/leak.txt" in result.stdout
+        assert ("AKIALIVEKEY123" in result.stdout) is shown and ("AKIALIVEKEY123" in self._kept(tmp_path, "p")) is shown
+
+    def test_the_exports_never_have_the_value(self, tmp_path: Path) -> None:
+        self._install_gitleaks(tmp_path)
+        runner.invoke(app, [*self._RUN, str(tmp_path)])
+
+        for kind in ("--sarif", "--csv"):
+            exported = runner.invoke(app, ["export", "gl", kind]).stdout
+            assert "aws" in exported or "leak.txt" in exported, exported
+            assert "AKIALIVEKEY123" not in exported
+
+    def test_the_summary_lists_each_key_once_and_the_first_few(self) -> None:
+        def key(tool: str, value: str, line: int) -> ToolRecord:
+            return TrufflehogResult(
+                tool=tool, kind="secret", target="https://a.example.com/app.js", rule_id=f"{tool}-rule", secret=value, line=str(line)
+            )
+
+        records = [key("trufflehog", "same", 1), key("gitleaks", "same", 1), *(key("gitleaks", f"key-{n}", n) for n in range(2, 9))]
+        muted = key("gitleaks", "accepted", 99)
+        muted.muted = {"reason": "accepted"}  # type: ignore[attr-defined]
+        console = Console(width=120, theme=THEME, file=io.StringIO())
+        console.print(Group(*cli._found_keys([*records, muted])))
+        text = console.file.getvalue()  # type: ignore[attr-defined]
+
+        assert text.count("same") == 1 and "key-5" in text and "key-6" not in text
+        assert "+3 more in the report" in text and "accepted" not in text
+
+    def test_a_private_key_takes_one_line_on_the_screen(self) -> None:
+        record = TrufflehogResult(tool="trufflehog", kind="secret", rule_id="PrivateKey", secret="-----BEGIN KEY-----\n" + "a" * 400)
+
+        assert secret_value(record).startswith("-----BEGIN KEY----- aaa") and len(secret_value(record)) == 60
+        assert record_detail(record).startswith("PrivateKey  -----BEGIN")
 
 
 class TestSessionName:
