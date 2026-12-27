@@ -1,6 +1,6 @@
 [project]
 name = "cyberfw"
-version = "2.2.0"
+version = "2.3.0"
 description = "Integrated Cybersecurity Framework in Python"
 readme = "README.md"
 license = "MIT"

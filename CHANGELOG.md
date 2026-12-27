@@ -6,6 +6,8 @@ the section gets a number and a date, and a GitHub release publishes it to PyPI.
 
 ## [Unreleased]
 
+## [2.3.0] — 2026-12-27
+
 ### Added
 - The report is written while the scan goes on, after stages end and every half a minute. A
   closed window or a power cut leaves what was found by then; it left no report at all. In a
