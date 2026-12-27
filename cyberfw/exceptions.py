@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # schemas imports this module; the annotation must not
+    from cyberfw.api import RunOutcome
     from cyberfw.pipeline.schemas import ToolRecord
 
 __all__ = [
@@ -24,10 +25,12 @@ __all__ = [
     "LockError",
     "ArchiveSafetyError",
     "ExecutionError",
+    "StalledError",
     "ParseError",
     "ContextStoreError",
     "ReportError",
     "PreflightError",
+    "ScanStopped",
 ]
 
 
@@ -92,6 +95,10 @@ class ExecutionError(CyberfwError):
         self.partial_records = list(partial_records or [])
 
 
+class StalledError(ExecutionError):
+    """A tool's process got stuck and was stopped (:mod:`cyberfw.pipeline.watchdog`)."""
+
+
 class ParseError(CyberfwError):
     """A single output line could not be parsed into a typed record."""
 
@@ -111,6 +118,17 @@ class PreflightError(CyberfwError):
         #: ``(stage, tool, reason)`` for each stage that cannot run.
         self.blocking = list(blocking)
         super().__init__("; ".join(f"{tool} ({stage}): {reason}" for stage, tool, reason in self.blocking))
+
+
+class ScanStopped(KeyboardInterrupt):
+    """Ctrl+C during a pipeline run, once its report was written with what it had found by
+    then. A :class:`KeyboardInterrupt`, so a caller that does not know of it is interrupted
+    as before."""
+
+    def __init__(self, outcome: RunOutcome) -> None:
+        #: The run as far as it got.
+        self.outcome = outcome
+        super().__init__("the scan was stopped")
 
 
 class ManifestError(CyberfwError):

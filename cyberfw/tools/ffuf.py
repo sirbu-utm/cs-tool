@@ -23,6 +23,7 @@ from cyberfw.resources import default_wordlist
 
 #: The progress ffuf ends with: every word done, and how many requests failed.
 _DONE = re.compile(r"Progress: \[(\d+)/\1\][^\n]*?Errors: (\d+)")
+_PROGRESS = re.compile(r"Progress: \[(\d+)/(\d+)\]")
 
 
 class FfufTool(BaseTool):
@@ -33,6 +34,10 @@ class FfufTool(BaseTool):
     def __init__(self, spec: ToolSpec, binary: Path) -> None:
         super().__init__(spec, binary)
         self._lost = 0
+
+    def progress(self, text: str) -> tuple[int, int] | None:
+        said = _PROGRESS.findall(text)
+        return (int(said[-1][0]), int(said[-1][1])) if said else None
 
     def read_stderr(self, line: str) -> None:
         done = _DONE.findall(line)  # printed twice at the end, with the same count

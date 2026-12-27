@@ -89,6 +89,13 @@ class _Stage:
     #: When ``count`` last went up, for the flash.
     changed: float | None = None
 
+    @property
+    def share(self) -> str:
+        """How far it is: ``3/12`` targets, or ``64%`` of what a tool counts by the thousand."""
+        if self.total <= 1:
+            return ""
+        return f"{self.done}/{self.total}" if self.total < 1000 else f"{100 * self.done // self.total}%"
+
     def elapsed(self, now: float) -> float | None:
         if self.started is None:
             return None
@@ -276,7 +283,7 @@ class PipelineLiveView:
         else:
             cell = bar(0.0, _BAR, style="muted")
         if fan_out:
-            cell.append(f" {stage.done}/{stage.total}", style="muted")
+            cell.append(f" {stage.share}", style="muted")
         return cell
 
     def _tail_table(self, now: float, tail: list[tuple[ToolRecord, float]]) -> Table:
@@ -372,8 +379,8 @@ class TopologyView:
         self._stage_states: dict[str, str] = {node.stage: "pending" for node in nodes}
         self._hosts: dict[str, _HostNode] = {}
         self._order: list[str] = []
-        self._active: str | None = None  # "tool" of the running stage
-        self._running = False
+        #: The stages running now, in the order they started.
+        self._going: dict[str, _Stage] = {}
 
     # -- engine hooks ---------------------------------------------------------
     def on_stage(self, event: StageEvent) -> None:
@@ -382,12 +389,16 @@ class TopologyView:
 
     def _apply(self, event: StageEvent) -> None:
         if event.kind == "start":
-            self._active = event.tool
-            self._running = True
+            self._going[event.stage] = _Stage(
+                tool=event.tool, stage=event.stage, status="running", total=event.total, started=self._clock()
+            )
             self._stage_states[event.stage] = "running"
+        elif event.kind == "progress":
+            stage = self._going.get(event.stage)
+            if stage is not None:
+                stage.done, stage.total = event.done, event.total
         elif event.kind == "done":
-            if self._active == event.tool:
-                self._running = False
+            self._going.pop(event.stage, None)
             self._stage_states[event.stage] = _outcome(event.result)
 
     def finish(self) -> None:
@@ -473,9 +484,10 @@ class TopologyView:
         crit = severities.count("critical")
         high = severities.count("high")
         worst = f" ({crit} crit)" if crit else f" ({high} high)" if high else ""
-        spin = spinner(now) if self._running and self._moving else "•"
+        running = bool(self._going)
+        spin = spinner(now) if running and self._moving else "•"
         header = Text.assemble(
-            (f"{spin} ", "info" if self._running else "muted"),
+            (f"{spin} ", "info" if running else "muted"),
             (self._title or "scan", "accent"),
             ("   ", ""),
             self._stage_pips(now),
@@ -492,7 +504,20 @@ class TopologyView:
         hidden = len(self._order) - _MAX_HOSTS
         if hidden > 0:
             root.add(Text(f"… +{hidden} more host(s)", style="muted"))
-        return Group(header, Text(""), root)
+        return Group(header, self._going_now(now), root)
+
+    def _going_now(self, now: float) -> Text:
+        """What is running, how far and for how long: ``nuclei 64% 12:31 · nmap 2/3 0:40``. A
+        map that has stopped growing would otherwise look like a scan that has hung."""
+        line = Text(no_wrap=True, overflow="ellipsis")
+        for stage in self._going.values() if not self._settled else ():
+            seconds = int(stage.elapsed(now) or 0)
+            line.append("  · " if line else "  ", style="muted")
+            line.append(stage.tool, style="tool")
+            if stage.share:
+                line.append(f" {stage.share}", style="info")
+            line.append(f" {seconds // 60}:{seconds % 60:02}", style="muted")
+        return line
 
     def _stage_pips(self, now: float) -> Text:
         """One pip per stage, coloured by outcome; the running one blinks."""

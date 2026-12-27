@@ -39,6 +39,7 @@ from cyberfw.exceptions import (
     PreflightError,
     RegistryError,
     ReportError,
+    ScanStopped,
     ToolNotFoundError,
 )
 from cyberfw.live_view import PipelineLiveView, TopologyView
@@ -226,6 +227,16 @@ class _CliObserver(RunObserver):
                 self.after_scan(self.scan_result)
 
 
+StallTimeoutOption = Annotated[
+    float | None,
+    typer.Option(
+        "--stall-timeout", min=0,
+        help="Seconds without a sign of life after which a tool's process is taken for stuck and stopped; "
+        "what it found is kept. Default: the `stall_timeout` setting (300); 0 never stops one.",
+    ),
+]
+
+
 @app.command("run")
 def run_cmd(
     tool: Annotated[str, typer.Argument(help="Tool name from registry.yaml (e.g. subfinder).")],
@@ -258,6 +269,7 @@ def run_cmd(
         int | None,
         typer.Option("--rate-limit", min=1, help="Max requests/sec for nuclei/httpx/katana/naabu/ffuf (overrides the setting)."),
     ] = None,
+    stall_timeout: StallTimeoutOption = None,
     show_secrets: Annotated[
         bool,
         typer.Option(
@@ -275,6 +287,8 @@ def run_cmd(
         _checked_session(session)
 
     settings = _setup(verbose=verbose)
+    if stall_timeout is not None:
+        settings = settings.model_copy(update={"stall_timeout": stall_timeout})
     if show_secrets:
         settings = settings.model_copy(update={"redact_secrets": False})
         console.print("[warn]--show-secrets: raw secret values will be printed and saved unredacted.[/warn]")
@@ -484,6 +498,7 @@ def pipeline_cmd(
         list[str] | None,
         typer.Option("--exclude", help="Hostname glob to keep out of scope; repeatable. A discovered host matching any is not scanned."),
     ] = None,
+    stall_timeout: StallTimeoutOption = None,
     plan: Annotated[
         bool,
         typer.Option("--plan", help="Print the stage graph and pre-flight, then exit without scanning (a dry run)."),
@@ -503,6 +518,9 @@ def pipeline_cmd(
     first time — --no-vt skips it). Finally the run is compared with the
     previous scan of the same target (new findings, opened ports, renewed
     certificates...) — --baseline picks another run, --no-baseline skips it.
+
+    The report is written as the scan goes on: Ctrl+C ends the scan and leaves a report
+    with what was found by then, and so does closing the window.
     """
     if target is None and not plan:
         console.print("[err]Provide a seed target via --target.[/err]")
@@ -519,6 +537,8 @@ def pipeline_cmd(
         _checked_session(session)
 
     settings = _setup(verbose=verbose)
+    if stall_timeout is not None:
+        settings = settings.model_copy(update={"stall_timeout": stall_timeout})
     # Resolve the VirusTotal key up front (and prompt if needed) before the live
     # view takes over the terminal — a prompt and a Live render cannot coexist.
     # A --plan dry run scans nothing, so it never prompts for a key.
@@ -565,10 +585,19 @@ def pipeline_cmd(
         echo_output=verbose, fps=_live_fps(settings),
     )
 
-    def _decide() -> bool:
-        # Asked once the comparison is on screen; the raw stream's stage table comes first.
-        if verbose and observer.scan_result is not None:
+    stopped = False
+
+    tabled = False
+
+    def _show_stages() -> None:
+        # The raw stream has no live view, so its stage table is printed after it, once.
+        nonlocal tabled
+        if verbose and not tabled and observer.scan_result is not None:
+            tabled = True
             console.print(_node_table(observer.scan_result))
+
+    def _decide() -> bool:
+        _show_stages()  # asked once the comparison is on screen
         return _wants_to_save(report, default=True, what=name)
 
     try:
@@ -576,8 +605,15 @@ def pipeline_cmd(
             name, target, settings=settings, ffuf=ffuf, wordlist=wordlist, gowitness=gowitness,
             max_httpx=max_httpx, severity=severity, tags=tags, rate_limit=rate_limit, exclude=exclude or [],
             skip=skip or [], network=network, mail=mail, takeover=takeover, intel=intel, vt_key=vt_key, vt_limit=vt_limit, baseline=baseline,
-            compare=not no_baseline, session=session, save=_decide, force_start=force_start, observer=observer,
+            compare=not no_baseline, session=session, save=False if report is False else _decide, force_start=force_start,
+            observer=observer,
         )
+        _show_stages()
+    except ScanStopped as stop:
+        outcome, stopped = stop.outcome, True
+        _show_stages()
+        if outcome.reports:
+            console.print("[warn]Stopped. The report has what was found by then.[/warn]")
     except RegistryError as exc:
         console.print(f"[err]{escape(str(exc))}[/err]")
         raise typer.Exit(2) from exc
@@ -610,6 +646,9 @@ def pipeline_cmd(
         duration=0.7,
         animate=settings.animations,
     )
+
+    if stopped:
+        raise typer.Exit(130)  # what a shell reports for a program Ctrl+C ended
 
     alert_hits = outcome.alert_hits(alert_severity) if alert else 0
     if alert_hits:

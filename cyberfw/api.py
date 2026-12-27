@@ -17,6 +17,8 @@ Example::
 
 from __future__ import annotations
 
+import contextlib
+import functools
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -36,7 +38,7 @@ from cyberfw.core.events import (
     TlsSummary,
     VtSummary,
 )
-from cyberfw.core.finish import finalize, run_info
+from cyberfw.core.finish import Finished, finalize, run_info, write_interim_reports
 from cyberfw.core.scan import (
     Blocker,
     Plan,
@@ -55,6 +57,7 @@ from cyberfw.exceptions import (
     PreflightError,
     RegistryError,
     ReportError,
+    ScanStopped,
     ToolNotFoundError,
 )
 from cyberfw.manager.plugins import PluginInfo, load_plugins
@@ -87,6 +90,7 @@ __all__ = [
     "RunObserver",
     "RunOutcome",
     "SavedRun",
+    "ScanStopped",
     "Settings",
     "StageEvent",
     "StepEvent",
@@ -271,6 +275,11 @@ def run_pipeline(
     reports; a callable is asked after the comparison, before anything is written.
     A session this call made is removed when the run is not saved.
 
+    While the scan goes on the reports are kept up to date with what it has found, unless
+    ``save`` is ``False`` or ``session`` was there before. Ctrl+C stops it, writes them (without asking ``save``, the lookups
+    after the scan and the comparison) and raises :class:`ScanStopped`, a
+    :class:`KeyboardInterrupt` with the outcome.
+
     Raises :class:`ValueError` (no target; a session that is not a plain name; a
     rate limit below 1), :class:`TypeError` (``exclude`` or ``skip`` as one bare str),
     :class:`RegistryError` (an unknown pipeline, a tool it names, or a stage it cannot
@@ -303,26 +312,55 @@ def run_pipeline(
     except BaseException:
         manager.close()
         raise
+    tools = {node.tool for node in prepared.nodes}
+    # Only in a session of its own: another one may hold an earlier run's report.
+    interim = (
+        functools.partial(
+            write_interim_reports, session_id=run_session.id, settings=settings,
+            run=run_info(manager, name=name, seed=target, session_id=run_session.id, tools=tools),
+        )
+        if save is not False and run_session.created else None
+    )
     try:
-        result = execute_pipeline(prepared, session=run_session, wordlist=chosen, observer=relay)
-        post_scan(
-            result, seed=target, settings=settings, network=network, mail=mail, takeover=takeover, intel=intel,
-            vt_key=vt_key, vt_limit=vt_limit, observer=relay,
-        )
-        finished = finalize(
-            result, manager=manager, settings=settings, name=name, seed=target,
-            tools={node.tool for node in prepared.nodes}, session=run_session, compare=compare,
-            baseline=baseline, save=save, observer=relay,
-        )
+        result = execute_pipeline(prepared, session=run_session, wordlist=chosen, observer=relay, save=interim)
+        stopped = result.unfinished
+        try:
+            if interim is not None and not stopped:  # the lookups can take minutes too
+                with contextlib.suppress(ReportError):  # the last one says so
+                    interim(result)
+            post_scan(
+                result, seed=target, settings=settings, network=network and not stopped, mail=mail and not stopped,
+                takeover=takeover and not stopped, intel=intel and not stopped, vt_key=None if stopped else vt_key,
+                vt_limit=vt_limit, observer=relay,
+            )
+        except KeyboardInterrupt:
+            stopped = True
+        if stopped:
+            # Half a scan does not take the place of a whole one's report.
+            save = save is not False and (run_session.created or not (run_session.dir / "report.json").exists())
+        try:
+            finished = finalize(
+                result, manager=manager, settings=settings, name=name, seed=target, tools=tools, session=run_session,
+                compare=compare and not stopped, baseline=baseline, save=save, observer=relay,
+            )
+        except ReportError as exc:
+            if not stopped:
+                raise
+            relay.on_note(Note("warn", f"The report could not be written: {exc}"))  # still an interruption
+            info = run_info(manager, name=name, seed=target, session_id=run_session.id, tools=tools)
+            finished = Finished(run=info, changes=None, reports={})
     except BaseException:
         # The run never finished: release the records store (what streamed stays on disk).
         if run_session.context is not None:
             run_session.context.close()
         raise
-    return RunOutcome(
+    outcome = RunOutcome(
         result=result, run=finished.run, session_id=run_session.id, session_dir=run_session.dir,
         reports=finished.reports, changes=finished.changes, notes=relay.notes,
     )
+    if stopped:
+        raise ScanStopped(outcome)
+    return outcome
 
 
 def plan_pipeline(

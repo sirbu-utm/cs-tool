@@ -551,6 +551,10 @@ once in its final form instead of flickering frames.
 
 ### Topology map (the default view)
 
+The line under the title says what is running, how far it is and for how long: targets
+for ffuf, nmap and gowitness (`3/12`), the share of its requests for nuclei (`64%`). nuclei
+counts more requests than it sends in the end, so it can finish at 70%.
+
 By default `pipeline` shows not a table but a **live topology map**: the seed is
 the root, each found host is a branch, with its HTTP live status, open ports
 and vulnerabilities below (colored by severity). Findings are attached by
@@ -576,6 +580,39 @@ The view is chosen with the `view` setting (`topology` by default, or `table`)
 and overridden for one run with `--topology` / `--no-topology` (aliases
 `--map` / `--no-map`). The map is not available under `--no-parse` (it needs
 parsed records) — the run goes in the "verbose" mode.
+
+### A tool that gets stuck
+
+cyberfw watches every process a tool runs as and stops the one that is stuck:
+
+- it hangs: no output and next to no activity (CPU time; reads and writes, except on macOS)
+  for `stall_timeout` seconds (300 by default);
+- its own progress stops for as long: nuclei and ffuf say how many requests they have
+  sent. Crawling at less than 1/200 of its best pace counts as stopped;
+- it is busy and has printed nothing for half an hour per target, as in an endless loop
+  (15 minutes for nmap, 10 for gowitness, 45 for subfinder).
+
+Only that process is stopped, and what it had found is kept. nmap, ffuf and gowitness run
+one process per target, so the other targets go on; when three in a row get stuck, the
+tool itself is given up and the scan moves to the next stage. The other tools take all
+their targets in one process: it is stopped, and the stages that read it go on with what
+it had found. The console and the report say what was stopped and why.
+
+`--stall-timeout <seconds>` of `pipeline` and `run` changes the limit for one run, `0` turns
+the watch off.
+Keep it above the time the tools themselves wait for an answer (up to 180 seconds, for
+gowitness): a tool waiting for a slow source does nothing meanwhile.
+
+### Stopping a scan
+
+Ctrl+C stops the tools and writes the report with everything found by then, without
+asking and without the lookups after the scan; the exit code is 130. The report is also
+rewritten while the scan goes on, after stages end and every half a minute, so a closed
+window or a power cut leaves the last of them in `reports/<session>/`. With `--session` and a
+session that was there before, the earlier report stays until the scan ends, and a scan that
+is stopped does not replace it. A report of half a scan says
+at the top that the scan did not finish and which stages are missing, and later scans are
+not compared with it.
 
 ### Save or not — the user decides
 
@@ -949,7 +986,11 @@ concurrency: 4
 request_timeout: 60
 github_rate_fallback: true
 
-# Time limit for one tool process (seconds). A hung nuclei/httpx is stopped when
+# Seconds without a sign of life after which a tool's process is taken for stuck and
+# stopped; the scan goes on with what it found (see "A tool that gets stuck"). 0 = never.
+stall_timeout: 300
+
+# Time limit for one tool process (seconds). Even a healthy nuclei/httpx is stopped when
 # the limit runs out and the stage is marked failed — the pipeline goes on. With
 # fan-out (ffuf, gowitness) the limit applies to each target separately.
 # Not set = no limit.
@@ -1522,6 +1563,9 @@ in any version. The built-in tools are written against the same contract.
   `prepare_inputs` — process the targets before they are written to the file,
   `per_target` — one process per target, `max_parallel` — at most this many of them at
   once (0: as many as `concurrency` allows);
+- signs of life: `progress` — how far the tool says it is, `(done, total)`, read from a
+  stderr line, `quiet_limit` — how many seconds per target it may work without printing
+  anything (1800 by default), see "A tool that gets stuck";
 - menu and checks: `target_prompt`, `extra_input_prompt`, `validate_target` —
   reject an unsuitable target with a clear message, `missing_requirement` —
   what the tool lacks to work;
@@ -1562,7 +1606,7 @@ raise SystemExit(outcome.exit_code(alert_severity="high"))  # 0 / 1 / 3, as in t
 ```
 
 - `run_pipeline(name, target, ...)` → `RunOutcome`: `result` (stages, records,
-  time), `run`, `session_id`, `session_dir`, `reports`, `changes`, `notes`;
+  time; `unfinished` for a scan that was stopped), `run`, `session_id`, `session_dir`, `reports`, `changes`, `notes`;
   `succeeded`, `alert_hits(severity)`, `exit_code(alert_severity)`. `save` is
   `True`/`False` or a function asked after the comparison, before the reports
   are written.

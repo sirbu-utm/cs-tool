@@ -6,16 +6,20 @@ page of a crawl but what :func:`cyberfw.tools.leads.sites` makes of it.
 An address that stops answering is given up in the middle of the scan, and what the rest
 of the checks would have said is missing. nuclei mentions it on stderr alone, and not with
 ``-silent``; :meth:`NucleiTool.read_stderr` keeps it for the report.
+
+A scan of an hour and one that will never end look alike, so nuclei is made to say every
+ten seconds how many requests it has sent (``-stats``).
 """
 
 from __future__ import annotations
 
+import json
 import re
 import tempfile
 from pathlib import Path
 
 from cyberfw.pipeline.processes import is_running
-from cyberfw.pipeline.schemas import NucleiResult
+from cyberfw.pipeline.schemas import NucleiResult, as_int, as_mapping
 from cyberfw.plugin import BaseTool, ToolContext, ToolPlugin, ToolRecord, ToolSpec
 from cyberfw.tools.leads import sites
 
@@ -52,6 +56,16 @@ class NucleiTool(BaseTool):
             self._silent.add(gone[1])
             self.notes.append(f"gave up on {gone[1]}, which stopped answering: its checks are incomplete")
 
+    def progress(self, text: str) -> tuple[int, int] | None:
+        if not text.startswith('{"duration"'):
+            return None
+        try:
+            stats = as_mapping(json.loads(text))
+        except ValueError:  # the start of a line
+            return None
+        done, total = as_int(stats.get("requests")), as_int(stats.get("total"))
+        return (done, max(done, total)) if total else None
+
     @property
     def input_flag(self) -> str | None:
         return "-l"
@@ -61,7 +75,10 @@ class NucleiTool(BaseTool):
 
     def build_cmd(self, ctx: ToolContext) -> list[str]:
         drop_stale_lock()
-        cmd: list[str] = [str(self.binary), "-jsonl", "-no-color", *self.static_flags()]
+        cmd: list[str] = [
+            str(self.binary), "-jsonl", "-no-color", "-stats", "-stats-json", "-stats-interval", "10",
+            *self.static_flags(),
+        ]
         if ctx.controls.severity:
             cmd += ["-severity", ctx.controls.severity]
         if ctx.controls.tags:

@@ -131,6 +131,11 @@ class BaseTool(ABC):
     #: ``Settings.redact_secrets`` by the tool manager; of the built-ins only gitleaks acts on it.
     redact_secrets: bool = True
 
+    #: The longest, in seconds and for each target, that a healthy process of this tool
+    #: works without printing anything. One that is busy for longer is taken for an endless
+    #: loop and stopped (the ``stall_timeout`` setting turns that off).
+    quiet_limit: float = 1800.0
+
     #: What the launcher asks for as this tool's single target.
     target_prompt: ClassVar[str] = "Target (domain, URL or host)"
 
@@ -231,6 +236,12 @@ class BaseTool(ABC):
 
     def read_stderr(self, line: str) -> None:  # noqa: B027 - intentional no-op default
         """Look at a stderr line, to put what matters into :attr:`notes`."""
+
+    def progress(self, text: str) -> tuple[int, int] | None:
+        """How far the tool says it is, ``(done, total)``, when ``text`` is where it says so:
+        a stderr line, or the end of one it redraws in place. The live view shows it, and a
+        tool whose progress stops is taken for stuck. ``None`` for anything else."""
+        return None
 
     def parse_line(self, line: str, lineno: int) -> ToolRecord | None:
         """Validate one JSONL stdout line for this tool, with its record model.

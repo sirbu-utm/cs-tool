@@ -6,6 +6,20 @@ the section gets a number and a date, and a GitHub release publishes it to PyPI.
 
 ## [Unreleased]
 
+### Added
+- The report is written while the scan goes on, after stages end and every half a minute. A
+  closed window or a power cut leaves what was found by then; it left no report at all. In a
+  `--session` that was there before, the earlier report stays until the scan ends.
+- Ctrl+C during a pipeline stops the tools and writes the report with what they had found.
+  In Python it raises `ScanStopped`, a `KeyboardInterrupt` with the outcome.
+- A tool that gets stuck is stopped, with what it had found kept: one that hangs, one whose
+  progress stops, one in an endless loop. Of a tool that runs once per target only the
+  stuck process goes, and the tool is given up after three in a row. `stall_timeout` in the
+  settings and `--stall-timeout` set how long to wait (300 seconds; 0 turns it off).
+- The map shows what is running, how far it is and for how long, nuclei by the share of its
+  requests: a long scan looked like one that hung.
+- For plugins, still contract 1: `progress` and `quiet_limit` of `BaseTool`.
+
 ## [2.2.0] — 2026-12-27
 
 ### Added

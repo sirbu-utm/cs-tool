@@ -78,6 +78,7 @@ class GowitnessTool(BaseTool):
     # Headless Chromes that take screenshots at the same time hang each other: with four at
     # once every sixth page or so ran into --timeout, however long; one by one, none does.
     max_parallel = 1
+    quiet_limit = 600.0  # one page
 
     def __init__(self, spec: ToolSpec, binary: Path) -> None:
         super().__init__(spec, binary)

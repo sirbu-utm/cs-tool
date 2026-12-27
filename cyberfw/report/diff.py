@@ -490,21 +490,26 @@ def find_baseline(
     pipeline: str | None,
     before: datetime | None,
     root_tool: str | None = None,
+    own_session: str | None = None,
 ) -> Path | None:
     """The newest earlier ``report.json`` of the same pipeline that scanned what
     ``seed`` makes it scan, or ``None``. ``root_tool`` is the pipeline's first
     stage's tool: it says which parts of the seed count (:func:`_scan_scope`) — the
     host alone for a pipeline that starts with subfinder, the whole URL for one
-    that starts with nuclei. Not known, the whole target counts.
+    that starts with nuclei. Not known, the whole target counts. ``own_session`` is the
+    run that asks: its report is there before it ends.
     """
     if not seed or not pipeline or not reports_dir.is_dir():
         return None
     want = _scan_scope(seed, root_tool)
     reports = sorted(reports_dir.glob("*/report.json"), key=_mtime, reverse=True)
     for path in reports:
+        if path.parent.name == own_session:
+            continue
         run = _run_block(path)
         if (
             run is None
+            or run.get("unfinished")  # half a scan would pass for news in every later one
             or run.get("pipeline") != pipeline
             or _scan_scope(str(run.get("seed") or ""), root_tool) != want
         ):

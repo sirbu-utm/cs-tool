@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import os
 import sys
 import tempfile
@@ -29,7 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from cyberfw.config import Settings
-from cyberfw.exceptions import ExecutionError, ToolNotFoundError
+from cyberfw.exceptions import ExecutionError, StalledError, ToolNotFoundError
 from cyberfw.logging import get_logger
 from cyberfw.manager import ToolManager, find_in_path
 from cyberfw.pipeline.context import (
@@ -109,6 +110,15 @@ class Node:
 #: What ``Node.input_from`` calls the target the whole pipeline was given.
 SEED = "seed"
 
+#: How often, in seconds, a run hands out what it has so far while a stage goes on; and the
+#: least time between two such moments, however many stages end meanwhile.
+_SNAPSHOT_EVERY = 30.0
+_SNAPSHOT_GAP = 5.0
+
+#: A fan-out whose processes get stuck this many times in a row is given up: it is the
+#: tool then, not a target.
+_STUCK_IN_A_ROW = 3
+
 
 def stage_sources(nodes: list[Node]) -> dict[str, tuple[str, ...]]:
     """The stages each stage reads, by name; none for one that reads the seed alone, and
@@ -151,6 +161,12 @@ class NodeResult:
     cut: int = 0
     #: What the tool had to say about its own run (``BaseTool.notes``).
     notes: list[str] = field(default_factory=list)
+    #: True when the tool got stuck and was stopped: what it had found is there, and the
+    #: stages that read it go on with that.
+    stalled: bool = False
+    #: True in a result taken before the run ended, for a stage that had not: it was still
+    #: running, or (``skipped`` too) had not started.
+    unfinished: bool = False
 
 
 @dataclass
@@ -159,7 +175,8 @@ class StageEvent:
 
     ``start`` is sent once the amount of work is known (``total`` targets for a
     fan-out stage, 1 for a single process), ``progress`` after each fan-out
-    target finishes (successfully or not), ``done`` with the final
+    target finishes (successfully or not) and whenever a single process says how far it
+    is (in its own units: nuclei counts requests), ``done`` with the final
     :class:`NodeResult` — also for a stage that failed before it could start,
     in which case no ``start`` precedes it.
     """
@@ -186,9 +203,11 @@ class PipelineResult:
     #: The checks after the scan that ran to the end (``surface``, ``takeover``): they leave no record
     #: when they find nothing, so the comparison needs to be told they ran.
     checks: list[str] = field(default_factory=list)
+    #: True for what a run had so far: it was stopped, or is still going.
+    unfinished: bool = False
 
     def succeeded(self) -> bool:
-        return bool(self.nodes) and all(n.ok for n in self.nodes)
+        return bool(self.nodes) and not self.unfinished and all(n.ok for n in self.nodes)
 
     @property
     def duration_s(self) -> float | None:
@@ -236,6 +255,15 @@ class PipelineEngine:
         self._proc_sem: asyncio.Semaphore | None = None
         #: The directory the stages of a pipeline run share, while one runs.
         self._work_dir: Path | None = None
+        self._on_snapshot: Callable[[PipelineResult], Awaitable[None]] | None = None
+        # The state of a pipeline run: its stages, those that ended with their records, those
+        # under way, and every record as it arrived.
+        self._plan: list[Node] = []
+        self._started_at: datetime | None = None
+        self._finished: dict[str, NodeResult] = {}
+        self._records: dict[str, list[ToolRecord]] = {}
+        self._under_way: set[str] = set()
+        self._streamed: dict[str, list[ToolRecord]] = {}
 
     # -- public --------------------------------------------------------------
     def set_record_callback(self, callback: Callable[[ToolRecord], Awaitable[None]]) -> None:
@@ -249,6 +277,65 @@ class PipelineEngine:
     def set_stage_callback(self, callback: Callable[[StageEvent], Awaitable[None]]) -> None:
         """Register an ``async (StageEvent) -> None`` hook for stage start/progress/done."""
         self._on_stage = callback
+
+    def set_snapshot_callback(self, callback: Callable[[PipelineResult], Awaitable[None]]) -> None:
+        """Register an ``async (PipelineResult) -> None`` hook that gets what the run has so
+        far, after stages end and every half a minute: whoever saves it loses little when
+        the run is cut off. One that fails is called again the next time; the run goes on."""
+        self._on_snapshot = callback
+
+    def snapshot(self) -> PipelineResult:
+        """What the pipeline run has found so far, as a result: a stage that has not ended
+        has the records that arrived. Works after an interruption too."""
+        result = PipelineResult(
+            started_at=self._started_at, finished_at=datetime.now(timezone.utc), unfinished=True
+        )
+        for node in self._plan:
+            ended = self._finished.get(node.stage)
+            if ended is not None:
+                records = self._records[node.stage]
+            elif node.stage in self._under_way:
+                records, cut = self._within_limits(node, self._streamed.get(node.stage, []))
+                ended = NodeResult(
+                    node=node, ok=False, count=len(records), cut=cut, error="it had not finished", unfinished=True
+                )
+            else:
+                records = []
+                ended = NodeResult(node=node, ok=False, skipped=True, error="it had not started", unfinished=True)
+            result.nodes.append(ended)
+            result.records.extend(records)
+        result.excluded = self._out_of_scope(result.records)
+        return result
+
+    def _out_of_scope(self, records: list[ToolRecord]) -> list[str]:
+        """The hosts of ``records`` that ``--exclude`` keeps out, each once."""
+        return self._uniq([
+            hostname_of(record.target) for record in records if not in_scope(record.target, self.settings.exclude)
+        ])
+
+    async def _hand_out_snapshots(self, changed: asyncio.Event, ending: asyncio.Event) -> None:
+        """Call the snapshot hook as the run goes on, until ``ending``; ``changed`` is set when
+        a stage ends, and with ``ending``. A run where nothing arrived has nothing to hand out."""
+        assert self._on_snapshot is not None
+        last: tuple[int, int] | None = None
+        warned = False
+        while True:
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(changed.wait(), _SNAPSHOT_EVERY)
+            changed.clear()
+            if ending.is_set():
+                return
+            state = (len(self._finished), sum(map(len, self._streamed.values())))
+            if state == last:
+                continue
+            try:
+                await self._on_snapshot(self.snapshot())
+                last = state
+            except Exception as exc:  # noqa: BLE001 - the scan matters more than its interim report
+                LOG.log(logging.DEBUG if warned else logging.WARNING, "the report could not be updated during the scan: %s", exc)
+                warned = True
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(ending.wait(), _SNAPSHOT_GAP)
 
     async def _emit(self, event: StageEvent) -> None:
         if self._on_stage is not None:
@@ -303,8 +390,15 @@ class PipelineEngine:
         self._proc_sem = None  # a fresh budget, built on this loop at this concurrency
         result = PipelineResult(started_at=datetime.now(timezone.utc))
         sources = stage_sources(nodes)
-        finished: dict[str, NodeResult] = {}
-        records: dict[str, list[ToolRecord]] = {}
+        self._plan, self._started_at = list(nodes), result.started_at
+        self._under_way, self._streamed = set(), {}
+        finished = self._finished = {}
+        records = self._records = {}
+        changed, ending = asyncio.Event(), asyncio.Event()
+        saver = (
+            asyncio.ensure_future(self._hand_out_snapshots(changed, ending))
+            if self._on_snapshot is not None else None
+        )
         in_scope_records: dict[str, list[ToolRecord]] = {}
         waiting = list(nodes)
         running: dict[asyncio.Task[tuple[NodeResult, list[ToolRecord]]], Node] = {}
@@ -320,6 +414,7 @@ class PipelineEngine:
                     ]
                     waiting = [node for node in waiting if node not in ready]
                     for node in ready:
+                        self._under_way.add(node.stage)
                         task = asyncio.ensure_future(
                             self._run_in_graph(node, sources[node.stage], finished, in_scope_records, seed, extra_input)
                         )
@@ -329,7 +424,9 @@ class PipelineEngine:
                     ended, _ = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
                     for task in ended:
                         node = running.pop(task)
-                        finished[node.stage], records[node.stage] = task.result()
+                        ended_as, found = task.result()
+                        records[node.stage], finished[node.stage] = found, ended_as
+                        changed.set()
                         in_scope_records[node.stage] = [
                             record for record in records[node.stage] if in_scope(record.target, self.settings.exclude)
                         ]
@@ -340,18 +437,17 @@ class PipelineEngine:
                     task.cancel()
                 await asyncio.gather(*running, return_exceptions=True)
                 self._work_dir = None
+                if saver is not None:  # not cancelled: it may be in the middle of writing
+                    ending.set()
+                    changed.set()
+                    await saver
                 result.finished_at = datetime.now(timezone.utc)
         # Nodes, records and excluded hosts in plan order, however the stages happened to
         # interleave (the latter deduplicated, keeping the first stage that dropped each).
         for node in nodes:
             result.nodes.append(finished[node.stage])
             result.records.extend(records[node.stage])
-            result.excluded.extend(
-                hostname_of(record.target)
-                for record in records[node.stage]
-                if not in_scope(record.target, self.settings.exclude)
-            )
-        result.excluded = self._uniq(result.excluded)
+        result.excluded = self._out_of_scope(result.records)
         return result
 
     async def _run_in_graph(
@@ -369,7 +465,11 @@ class PipelineEngine:
         sources all failed is skipped, with a ``done`` event that says so."""
         if not sources:
             return await self._run_node(node, seed, [], extra_input=extra_input)
-        usable = [name for name in sources if name in finished and finished[name].ok]
+        # What a tool found before it got stuck is as good as any.
+        usable = [
+            name for name in sources
+            if name in finished and (finished[name].ok or (finished[name].stalled and in_scope_records[name]))
+        ]
         if usable or any(name not in finished for name in sources):
             upstream = [record for name in usable for record in in_scope_records[name]]
             if seed and any(name not in finished for name in sources):
@@ -493,8 +593,11 @@ class PipelineEngine:
             LOG.warning("stage %s failed: %s (stderr tail: %s)", node.stage, exc, exc.stderr_tail)
             # Still a failed stage (its consumers are skipped), but what the tool
             # found before timing out or crashing belongs in the report.
-            partial = exc.partial_records[: node.max_records] if node.max_records else exc.partial_records
-            return NodeResult(node=node, ok=False, count=len(partial), error=str(exc), notes=notes), partial
+            partial, cut = self._within_limits(node, exc.partial_records)
+            return NodeResult(
+                node=node, ok=False, count=len(partial), cut=cut, error=str(exc), notes=notes,
+                stalled=isinstance(exc, StalledError),
+            ), partial
         except (ToolNotFoundError, ValueError) as exc:
             # Expected, user-actionable pre-flight errors (missing wordlist,
             # missing target): a clean stage failure, no scary traceback.
@@ -511,10 +614,7 @@ class PipelineEngine:
             if self.context is not None:
                 self.context.close_stage(node.stage_id)
 
-        records = self._distinct_ports(records)
-        cut = max(0, len(records) - node.max_records) if node.max_records else 0
-        if cut:
-            records = records[: node.max_records]
+        records, cut = self._within_limits(node, records)
         return NodeResult(node=node, ok=True, count=len(records), cut=cut, notes=notes), records
 
     async def _dispatch(
@@ -550,11 +650,12 @@ class PipelineEngine:
         try:
             cmd = adapter.build_cmd(run_ctx)
             await self._emit(StageEvent(kind="start", stage=node.stage, tool=node.tool, done=0, total=1))
-            records = await self._run_whole(cmd, adapter, node, parse=parse)
+            targets = len(inputs) or 1
+            records = await self._run_whole(cmd, adapter, node, parse=parse, targets=targets)
             while (more := adapter.follow_up()) is not None:
                 await asyncio.sleep(adapter.follow_up_pause)
                 try:
-                    records += await self._run_whole(more, adapter, node, parse=parse)
+                    records += await self._run_whole(more, adapter, node, parse=parse, targets=targets)
                 except ExecutionError as exc:
                     LOG.warning("stage %s: a further run failed: %s (stderr tail: %s)", node.stage, exc, exc.stderr_tail)
                     records += exc.partial_records
@@ -567,24 +668,58 @@ class PipelineEngine:
             if input_file is not None and self.context is None:
                 input_file.unlink(missing_ok=True)
 
-    async def _run_whole(self, cmd: list[str], adapter: BaseTool, node: Node, *, parse: bool) -> list[ToolRecord]:
+    async def _run_whole(
+        self, cmd: list[str], adapter: BaseTool, node: Node, *, parse: bool, targets: int
+    ) -> list[ToolRecord]:
         """Run one command for all of a stage's targets."""
+
+        async def on_progress(done: int, total: int) -> None:
+            await self._emit(StageEvent(kind="progress", stage=node.stage, tool=node.tool, done=done, total=total))
+
         async with self._proc_semaphore():
-            return await run_stage(
-                cmd,
-                tool=node.tool,
-                stage=node.stage_id,
-                context=self.context,
-                on_record=self._on_record,
-                on_stderr=self._stderr_reader(adapter),
-                on_stdout_raw=self._on_stdout_raw,
-                clean_line=adapter.clean_line,
-                parse_line=adapter.parse_line,
-                parse_buffer=adapter.parse_output if adapter.buffered else None,
-                parse=parse,
-                timeout=self.settings.stage_timeout,
-                env=tool_environment(adapter.spec.env),
-            )
+            return await self._launch(cmd, adapter, node, parse=parse, targets=targets, on_progress=on_progress)
+
+    async def _launch(
+        self,
+        cmd: list[str],
+        adapter: BaseTool,
+        node: Node,
+        *,
+        parse: bool,
+        targets: int = 1,
+        on_progress: Callable[[int, int], Awaitable[None]] | None = None,
+    ) -> list[ToolRecord]:
+        """Start one process of a stage's tool, for so many ``targets``, and read it to its end."""
+        return await run_stage(
+            cmd,
+            tool=node.tool,
+            stage=node.stage_id,
+            context=self.context,
+            on_record=self._record_keeper(node),
+            on_stderr=self._stderr_reader(adapter),
+            on_stdout_raw=self._on_stdout_raw,
+            clean_line=adapter.clean_line,
+            parse_line=adapter.parse_line,
+            parse_buffer=adapter.parse_output if adapter.buffered else None,
+            parse=parse,
+            timeout=self.settings.stage_timeout,
+            env=tool_environment(adapter.spec.env),
+            stall_timeout=self.settings.stall_timeout,
+            quiet_limit=adapter.quiet_limit * max(1, targets),
+            read_progress=adapter.progress,
+            on_progress=on_progress,
+        )
+
+    def _record_keeper(self, node: Node) -> Callable[[ToolRecord], Awaitable[None]]:
+        """Keep each record as it arrives (:meth:`snapshot`), then hand it to whoever listens."""
+        kept = self._streamed.setdefault(node.stage, [])
+
+        async def keep(record: ToolRecord) -> None:
+            kept.append(record)
+            if self._on_record is not None:
+                await self._on_record(record)
+
+        return keep
 
     async def _fan_out(
         self, adapter: BaseTool, ctx: ToolContext, node: Node, *, parse: bool = True
@@ -596,6 +731,8 @@ class PipelineEngine:
         own = asyncio.Semaphore(adapter.max_parallel) if adapter.max_parallel else contextlib.nullcontext()
         failures: list[tuple[str, ExecutionError]] = []
         finished = 0
+        stuck_in_a_row = 0
+        given_up: list[str] = []
         await self._emit(StageEvent(kind="start", stage=node.stage, tool=node.tool, done=0, total=len(targets)))
 
         async def report_progress() -> None:
@@ -606,10 +743,14 @@ class PipelineEngine:
             )
 
         output_dir = self._output_dir()
-        env = tool_environment(adapter.spec.env)
 
         async def run_target(target: str) -> list[ToolRecord]:
+            nonlocal stuck_in_a_row
             async with own, semaphore:
+                if stuck_in_a_row >= _STUCK_IN_A_ROW:
+                    given_up.append(target)
+                    await report_progress()
+                    return []
                 cmd = adapter.build_cmd(
                     ToolContext(
                         target=target, extra_input=ctx.extra_input, output_dir=output_dir, controls=ctx.controls,
@@ -617,22 +758,18 @@ class PipelineEngine:
                     )
                 )
                 try:
-                    return await run_stage(
-                        cmd,
-                        tool=node.tool,
-                        stage=node.stage_id,
-                        context=self.context,
-                        on_record=self._on_record,
-                        on_stderr=self._stderr_reader(adapter),
-                        on_stdout_raw=self._on_stdout_raw,
-                        clean_line=adapter.clean_line,
-                        parse_line=adapter.parse_line,
-                        parse_buffer=adapter.parse_output if adapter.buffered else None,
-                        parse=parse,
-                        timeout=self.settings.stage_timeout,
-                        env=env,
-                    )
+                    found = await self._launch(cmd, adapter, node, parse=parse)
+                    stuck_in_a_row = 0
+                    return found
+                except StalledError as exc:
+                    # That process alone: the other targets go on.
+                    LOG.warning("%s: %s", target, exc)
+                    adapter.notes.append(f"{target}: {exc}, so its results are incomplete")
+                    stuck_in_a_row += 1
+                    failures.append((target, exc))
+                    return exc.partial_records
                 except ExecutionError as exc:
+                    stuck_in_a_row = 0
                     # One unreachable host must not throw away every other
                     # host's results: record it and let the siblings finish.
                     LOG.warning(
@@ -645,9 +782,17 @@ class PipelineEngine:
 
         batches = await asyncio.gather(*(run_target(target) for target in targets))
         records = [record for batch in batches for record in batch]
+        if given_up:
+            raise StalledError(
+                f"{node.tool} got stuck {_STUCK_IN_A_ROW} times in a row and was given up: "
+                f"{len(given_up)} of {len(targets)} target(s) were not looked at",
+                stderr_tail=failures[-1][1].stderr_tail,
+                partial_records=records,
+            )
         if targets and len(failures) == len(targets):
             first = failures[0][1]
-            raise ExecutionError(
+            stuck = all(isinstance(exc, StalledError) for _, exc in failures)
+            raise (StalledError if stuck else ExecutionError)(
                 f"{node.tool} failed for all {len(targets)} target(s); first error: {first}",
                 exit_code=first.exit_code,
                 stderr_tail=first.stderr_tail,
@@ -684,6 +829,13 @@ class PipelineEngine:
             path = Path(tempfile.gettempdir()) / f"cyberfw-{os.getpid()}-{name}.input"
         path.write_text("\n".join(self._uniq(inputs)) + "\n", encoding="utf-8")
         return path
+
+    def _within_limits(self, node: Node, records: list[ToolRecord]) -> tuple[list[ToolRecord], int]:
+        """The records a stage hands on, each open port once and no more than its
+        ``max_records``, and how many that cut off."""
+        records = self._distinct_ports(records)
+        cut = max(0, len(records) - node.max_records) if node.max_records else 0
+        return (records[: node.max_records] if cut else records), cut
 
     @staticmethod
     def _distinct_ports(records: list[ToolRecord]) -> list[ToolRecord]:

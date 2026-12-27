@@ -294,6 +294,21 @@ class TestTopologyView:
         assert "critical" in text and "Critical RCE" in text
         assert "1 live" in text and "1 vulns" in text
 
+    def test_it_says_what_is_running_how_far_and_for_how_long(self) -> None:
+        now = [100.0]
+        nodes = [Node(tool="nuclei", stage="vulns"), Node(tool="nmap", stage="services"), Node(tool="tlsx", stage="tls")]
+        view = TopologyView(nodes, seed="example.com", clock=lambda: now[0], animate=False)
+        for stage, tool, total in (("vulns", "nuclei", 1), ("services", "nmap", 3), ("tls", "tlsx", 1)):
+            view.on_stage(StageEvent(kind="start", stage=stage, tool=tool, total=total))
+        now[0] += 751
+        view.on_stage(StageEvent(kind="progress", stage="vulns", tool="nuclei", done=69632, total=108800))
+        view.on_stage(StageEvent(kind="progress", stage="services", tool="nmap", done=2, total=3))
+        view.on_stage(StageEvent(kind="done", stage="tls", tool="tlsx"))
+
+        assert "nuclei 64% 12:31  · nmap 2/3 12:31" in _render_topology(view)
+        view.finish()
+        assert "12:31" not in _render_topology(view)  # the frame that stays has nothing running
+
     def test_header_flags_the_worst_severity(self) -> None:
         view = TopologyView(self._nodes(), seed="example.com")
         view.on_record(

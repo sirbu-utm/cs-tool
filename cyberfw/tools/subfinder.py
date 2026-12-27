@@ -9,6 +9,8 @@ from cyberfw.plugin import BaseTool, ToolContext, ToolPlugin
 
 
 class SubfinderTool(BaseTool):
+    quiet_limit = 2700.0  # it gives its sources half an hour (``-max-time``)
+
     # ProjectDiscovery subfinder reads a host list via -dL.
     @property
     def input_flag(self) -> str | None:

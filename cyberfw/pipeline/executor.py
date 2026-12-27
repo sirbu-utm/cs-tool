@@ -14,17 +14,20 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import contextlib
 import os
 import signal
 import subprocess
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from pathlib import Path
+from typing import Any
 
-from cyberfw.exceptions import ExecutionError, ParseError
+from cyberfw.exceptions import ExecutionError, ParseError, StalledError
 from cyberfw.logging import get_logger
 from cyberfw.pipeline.context import SessionContext
 from cyberfw.pipeline.processes import ProcessGroup, watch_children_with_waitpid
 from cyberfw.pipeline.schemas import ToolRecord, validate_record
+from cyberfw.pipeline.watchdog import Watchdog
 
 LOG = get_logger("executor")
 
@@ -48,6 +51,10 @@ _EXIT_POLL = 0.1
 #: Raise it generously; :func:`_readline` still degrades an even bigger line to
 #: a dropped record rather than a dead stage.
 _STREAM_LIMIT = 8 * 1024 * 1024
+
+#: How much of a line not yet ended the progress is looked for in: ffuf redraws its own
+#: in place and ends the line when it is done.
+_PROGRESS_TAIL = 2048
 
 
 async def _readline(reader: asyncio.StreamReader) -> bytes:
@@ -244,6 +251,10 @@ async def run_stage(
     clean_line: Callable[[str], str] | None = None,
     timeout: float | None = None,
     env: Mapping[str, str] | None = None,
+    stall_timeout: float = 0.0,
+    quiet_limit: float = 1800.0,
+    read_progress: Callable[[str], tuple[int, int] | None] | None = None,
+    on_progress: Callable[[int, int], Awaitable[None]] | None = None,
 ) -> list[ToolRecord]:
     """Run ``cmd``, streaming + validating its stdout records.
 
@@ -264,6 +275,11 @@ async def run_stage(
     one is diagnosed without replacing the original process error.
     The process runs with ``env``, else with :func:`tool_environment` — never
     with cyberfw's whole environment.
+
+    With a ``stall_timeout`` a process that gets stuck (:mod:`~cyberfw.pipeline.watchdog`)
+    is stopped and :class:`StalledError` raised, with what it had found; ``quiet_limit`` is
+    how long it may be busy without printing. ``read_progress`` reads how far the tool
+    says it is, ``(done, total)``, out of a stderr line, and ``on_progress`` is told.
     """
     logger = LOG
     cmd = _prepare_cmd(cmd)
@@ -301,18 +317,57 @@ async def run_stage(
     buffered = parse and parse_buffer is not None
     buffer_lines: list[str] = []
     unparsed = 0
+    watchdog = Watchdog(stall_timeout, quiet_limit) if stall_timeout > 0 else None
+    stuck: str | None = None
+
+    async def _progressed(text: str) -> bool:
+        """Whether ``text`` says how far the tool is, passing it on if so."""
+        if read_progress is None:
+            return False
+        try:
+            said = read_progress(text)
+            if said is None:
+                return False
+            done, total = said
+        except Exception as exc:  # a plugin's own ``progress``, meant for something else
+            logger.debug("%s: its progress could not be read: %s: %s", tool, type(exc).__name__, exc)
+            return False
+        if watchdog is not None:
+            watchdog.progress(done, total)
+        if on_progress is not None:
+            await on_progress(done, total)
+        return True
+
+    async def _stderr_line(raw: bytes) -> None:
+        text = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+        if not text:
+            return
+        # Progress redrawn in place ends in the same line as what is said next.
+        said = text.rpartition("\r")[2] if await _progressed(text) else text
+        if said and (said is text or not await _progressed(said)):
+            stderr_tail.append(said)
+            if watchdog is not None:
+                watchdog.heard()
+        if on_stderr is not None:
+            await on_stderr(text)
 
     async def _drain_stderr() -> None:
         assert proc.stderr is not None
-        while True:
-            raw = await _readline(proc.stderr)
-            if not raw:
-                break
-            text = raw.decode("utf-8", errors="replace").rstrip("\r\n")
-            if text:
-                stderr_tail.append(text)
-                if on_stderr is not None:
-                    await on_stderr(text)
+        pending = bytearray()
+        while chunk := await proc.stderr.read(65536):
+            start = 0
+            while (end := chunk.find(b"\n", start)) >= 0:
+                pending += chunk[start:end]
+                await _stderr_line(bytes(pending))
+                pending.clear()
+                start = end + 1
+            pending += chunk[start:]
+            if pending:
+                redrawn = pending[-_PROGRESS_TAIL:].decode("utf-8", errors="replace")
+                if not await _progressed(redrawn) and watchdog is not None:
+                    watchdog.heard()
+                del pending[:-_STREAM_LIMIT]
+        await _stderr_line(bytes(pending))
 
     async def _drain_stdout() -> None:
         nonlocal unparsed
@@ -323,6 +378,8 @@ async def run_stage(
             if not raw:
                 break
             lineno += 1
+            if watchdog is not None:
+                watchdog.heard()
             text = raw.decode("utf-8", errors="replace").rstrip("\r\n")
             if clean_line is not None:
                 text = clean_line(text)
@@ -384,16 +441,43 @@ async def run_stage(
         await asyncio.sleep(_LEFTOVER_GRACE)
         group.kill()
 
+    async def _watch() -> None:
+        # Stops a stuck process. Its output then ends as when the tool exits; it is given a
+        # moment for that, since a child that left the group may hold it open for good.
+        nonlocal stuck
+        assert watchdog is not None
+        while proc.returncode is None:
+            await asyncio.sleep(watchdog.interval)
+            if proc.returncode is None and (why := watchdog.check(await asyncio.to_thread(group.usage))):
+                stuck = why
+                await _stop(proc, group)
+                await asyncio.sleep(_LEFTOVER_GRACE)
+
     async def _drain_and_wait() -> int:
         # EOF does not mean the tool exited: it can close both pipes and keep
         # running. Both operations belong to the same timeout and cancellation.
         leftovers = asyncio.ensure_future(_end_leftovers())
+        watching = asyncio.ensure_future(_watch()) if watchdog is not None else None
         try:
-            await asyncio.gather(_drain_stdout(), _drain_stderr())
+            output = asyncio.gather(_drain_stdout(), _drain_stderr())
+            try:
+                if watching is not None:
+                    either: set[asyncio.Future[Any]] = {output, watching}
+                    await asyncio.wait(either, return_when=asyncio.FIRST_COMPLETED)
+                if output.done() or stuck is None:
+                    await output
+            finally:
+                leftovers.cancel()
+                output.cancel()
+                ending: set[asyncio.Future[Any]] = {leftovers, output}
+                await asyncio.wait(ending)
+                with contextlib.suppress(asyncio.CancelledError):
+                    output.exception()  # seen, or asyncio complains that nobody looked
+            exit_code = await proc.wait()
         finally:
-            leftovers.cancel()
-            await asyncio.wait({leftovers})
-        exit_code = await proc.wait()
+            if watching is not None:
+                watching.cancel()
+                await asyncio.wait({watching})
         group.close()  # what the tool left running ends now, while the group is surely its own
         return exit_code
 
@@ -424,6 +508,7 @@ async def run_stage(
             exit_code = await asyncio.wait_for(_drain_and_wait(), timeout)
         except asyncio.CancelledError:
             await _stop(proc, group)
+            await _parse_stdout_buffer(failed=True)  # what it had printed is worth keeping
             raise
         except asyncio.TimeoutError:
             await _stop(proc, group)
@@ -433,7 +518,11 @@ async def run_stage(
                 stderr_tail=list(stderr_tail),
                 partial_records=records,
             ) from None
-        await _parse_stdout_buffer(failed=exit_code != 0)
+        await _parse_stdout_buffer(failed=exit_code != 0 or stuck is not None)
+        if stuck is not None:
+            raise StalledError(
+                f"{tool} got stuck and was stopped: {stuck}", stderr_tail=list(stderr_tail), partial_records=records
+            )
         if exit_code != 0:
             raise ExecutionError(
                 f"{tool} {_describe_crash(exit_code)}",

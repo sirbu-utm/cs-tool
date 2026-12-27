@@ -89,6 +89,13 @@ class Settings(BaseSettings):
         description="Max seconds one tool process may run before it is stopped and the stage "
         "fails (each fan-out target is its own process). Unset = no limit.",
     )
+    stall_timeout: float = Field(
+        default=300.0,
+        ge=0,
+        description="Seconds without a sign of life (output, CPU time, network, the tool's own progress) "
+        "after which one tool process is taken for stuck and stopped; what it found is kept and the scan "
+        "goes on. 0 = never.",
+    )
     wordlist: str | None = Field(default=None, description="Custom fuzz wordlist path for Ffuf.")
     # Scan controls (all optional; empty/None = no control, today's behaviour).
     severity: str = Field(

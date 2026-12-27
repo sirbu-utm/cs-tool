@@ -385,7 +385,12 @@ def _run_summary(
     def counted(value: float) -> float:
         return value if progress >= 1 else value * scale
 
-    verdict = Text(" success ", style="black on green") if ok else Text(" failed ", style="bold bright_white on red")
+    if ok:
+        verdict = Text(" success ", style="black on green")
+    elif result.unfinished:
+        verdict = Text(" stopped ", style="black on yellow")
+    else:
+        verdict = Text(" failed ", style="bold bright_white on red")
     duration = result.duration_s
     if duration is None:
         elapsed = "elapsed n/a"
@@ -437,14 +442,21 @@ def _run_summary(
     # frame is the last thing on screen, and the live table cuts long reasons off.
     issues: list[Text] = []
     for node_result in result.nodes:
-        if node_result.ok or node_result.skipped:
+        if node_result.ok or node_result.skipped or node_result.unfinished:
             continue
         node = node_result.node
         reason = (node_result.error or "").removeprefix(f"{node.tool} ")
         issues.append(
-            Text.assemble(pip_word("failed ", "err"), "  ", (f"{node.stage} ({node.tool})", "white"), (f"  {reason}", "muted"))
+            Text.assemble(pip_word("stuck  " if node_result.stalled else "failed ", "err"), "  ", (f"{node.stage} ({node.tool})", "white"), (f"  {reason}", "muted"))
         )
-    skipped = [n for n in result.nodes if n.skipped]
+    for word, cut_off in (
+        ("cut off", [n for n in result.nodes if n.unfinished and not n.skipped]),
+        ("not run", [n for n in result.nodes if n.unfinished and n.skipped]),
+    ):
+        if cut_off:
+            named = ", ".join(f"{n.node.stage} ({n.node.tool})" for n in cut_off)
+            issues.append(Text.assemble(pip_word(word, "warn"), "  ", (named, "white")))
+    skipped = [n for n in result.nodes if n.skipped and not n.unfinished]
     if skipped:
         named = ", ".join(f"{n.node.stage} ({n.node.tool})" for n in skipped)
         issues.append(Text.assemble(pip_word("skipped", "warn"), "  ", (named, "white")))
@@ -628,6 +640,10 @@ def _status_view(
         ("log_level", Text(settings.log_level, style="info")),
         ("log_to_file", flag(settings.log_to_file)),
         ("concurrency", Text(str(settings.concurrency))),
+        (
+            "stall_timeout",
+            Text(f"{settings.stall_timeout:g}s") if settings.stall_timeout else Text("off", style="muted"),
+        ),
         (
             "stage_timeout",
             Text(f"{settings.stage_timeout:g}s") if settings.stage_timeout else Text("unlimited", style="muted"),

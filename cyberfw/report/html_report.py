@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import html
 import json
+import logging
 import re
 from collections import Counter
 from collections.abc import Iterable, Sequence
@@ -45,7 +46,7 @@ from cyberfw.posture.tls import SOON_DAYS, URGENT_DAYS, Cert, certificates, vers
 from cyberfw.report.diff import REAL, RunDiff
 from cyberfw.report.hosts import SEVERITIES, Host, Port, collect_hosts, printed, severity_of, texts
 from cyberfw.report.html_page import PAGE
-from cyberfw.report.run_info import RunInfo
+from cyberfw.report.run_info import RunInfo, replace_text
 from cyberfw.threatintel import exploit_url
 from cyberfw.tools.targets import hostname_of
 
@@ -84,21 +85,23 @@ def generate_html_report(
     reports_dir: Path | None = None,
     run: RunInfo | None = None,
     changes: RunDiff | None = None,
+    interim: bool = False,
 ) -> Path:
     """Write the HTML report and return its path.
 
     ``output_path`` takes priority; otherwise ``reports_dir / session_id /
     report.html`` is used (creating directories as needed). ``run`` supplies
     the provenance (pipeline, seed, timing, tool versions); ``changes``, the
-    comparison with an earlier run, adds a section about it.
+    comparison with an earlier run, adds a section about it. An ``interim`` report, one of
+    many while the scan goes on, is not announced in the log.
     """
     path = _resolve_path(output_path, session_id, reports_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        path.write_text(_render_page(result, run or RunInfo(), changes), encoding="utf-8")
+        replace_text(path, _render_page(result, run or RunInfo(), changes))
     except OSError as exc:
         raise ReportError(f"cannot write {path}: {exc}") from exc
-    LOG.info("HTML report written to %s", path)
+    LOG.log(logging.DEBUG if interim else logging.INFO, "HTML report written to %s", path)
     return path
 
 
@@ -224,6 +227,8 @@ def _run_facts(run: RunInfo, result: PipelineResult) -> str:
 def _outcome(result: PipelineResult) -> str:
     if not result.nodes:
         return "no stages ran"
+    if result.unfinished:
+        return f"not finished: {sum(1 for node in result.nodes if node.ok)} of {_n(len(result.nodes), 'stage')} done"
     failed = sum(1 for node in result.nodes if not node.ok and not node.skipped)
     skipped = sum(1 for node in result.nodes if node.skipped)
     if not failed and not skipped:
@@ -248,9 +253,13 @@ def _summary_stages(result: PipelineResult) -> str:
         return "No stages ran, so there is nothing to report."
     if not broken:
         return ""
-    names = _and(f"{_e(node.node.stage)} ({'skipped' if node.skipped else 'failed'})" for node in broken)
+    names = _and(f"{_e(node.node.stage)} ({_state(node)})" for node in broken)
+    start = (
+        '<span class="bad">The scan was stopped, or is still running:</span> this is what it had found by then.'
+        if result.unfinished else '<span class="bad">The scan is incomplete.</span>'
+    )
     return (
-        f'<span class="bad">The scan is incomplete.</span> {_n(len(broken), "stage")} of {len(result.nodes)} '
+        f'{start} {_n(len(broken), "stage")} of {len(result.nodes)} '
         f'did not finish: {names}. <a href="#scan">Reasons</a>'
     )
 
@@ -1415,6 +1424,10 @@ def _scan_section(report: _Report) -> str:
 
 
 def _state(node: NodeResult) -> str:
+    if node.unfinished:
+        return "not started" if node.skipped else "not finished"
+    if node.stalled:
+        return "got stuck"
     return "done" if node.ok else ("skipped" if node.skipped else "failed")
 
 

@@ -29,6 +29,7 @@ class NmapTool(BaseTool):
     # producing one small XML document parsed at once.
     per_target = True
     buffered = True
+    quiet_limit = 900.0  # one port
 
     target_prompt = "Target host[:port], IP or URL"
 

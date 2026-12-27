@@ -8,8 +8,9 @@ itself as a ``scan`` step around them.
 
 from __future__ import annotations
 
+import asyncio
 import functools
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import NamedTuple
@@ -354,7 +355,12 @@ def end_scan(manager: ToolManager, observer: RunObserver, result: PipelineResult
 
 
 def execute_pipeline(
-    prepared: PreparedPipeline, *, session: Session, wordlist: str | None, observer: RunObserver
+    prepared: PreparedPipeline,
+    *,
+    session: Session,
+    wordlist: str | None,
+    observer: RunObserver,
+    save: Callable[[PipelineResult], None] | None = None,
 ) -> PipelineResult:
     """Run the prepared stages, streaming every stage, record and output line to the observer.
 
@@ -362,13 +368,28 @@ def execute_pipeline(
     carrying the result, after it — also when it raises — then the tools' own notes
     and one for any hosts kept out of scope.
     The tool manager is closed once the stages have run.
+
+    ``save`` is called, on another thread, with what the scan has so far as it goes on.
+    Ctrl+C stops the tools and returns what they had found: ``unfinished`` is set on it.
     """
     # The pre-flight already reported any missing optional dependency.
     engine = PipelineEngine(prepared.settings, prepared.manager, context=session.context, report_missing_deps=False)
     wire_observer(engine, observer)
+    if save is not None:
+        writing = save
+
+        async def on_snapshot(so_far: PipelineResult) -> None:
+            await asyncio.to_thread(writing, so_far)
+
+        engine.set_snapshot_callback(on_snapshot)
     observer.on_step(StepEvent("start", "scan"))
     try:
         result = anyio.run(functools.partial(engine.run, extra_input=wordlist), prepared.nodes, prepared.target)
+    except KeyboardInterrupt:
+        result = engine.snapshot()
+        if not result.nodes:  # it had not even begun
+            end_scan(prepared.manager, observer, None)
+            raise
     except BaseException:
         end_scan(prepared.manager, observer, None)
         raise

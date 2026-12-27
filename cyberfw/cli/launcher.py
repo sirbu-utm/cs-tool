@@ -174,8 +174,9 @@ def interactive_menu() -> None:
             if not _dispatch_choice(choice, names):
                 _goodbye(settings, newline=False)
                 return
-        except typer.Exit:
-            console.print("[warn]The operation failed. Returning to the launcher.[/warn]")
+        except typer.Exit as ended:
+            if ended.exit_code != 130:  # a scan stopped with Ctrl+C has said so itself
+                console.print("[warn]The operation failed. Returning to the launcher.[/warn]")
         except (KeyboardInterrupt, EOFError):
             _goodbye(settings)
             return

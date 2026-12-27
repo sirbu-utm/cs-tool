@@ -46,7 +46,7 @@ record: {kind: port, target: "{host}:{port}"}
     "nuclei": """
 contract: 1
 install: {repo: projectdiscovery/nuclei, asset_patterns: ["nuclei_*_linux_amd64.zip"], env: [PDCP_API_KEY]}
-command: ["-jsonl", "-no-color"]
+command: ["-jsonl", "-no-color", "-stats", "-stats-json", "-stats-interval", "10"]
 target: ["-u", "{target}"]
 list: ["-l", "{input_file}"]
 severity: ["-severity", "{severity}"]

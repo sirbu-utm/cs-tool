@@ -6,13 +6,14 @@ Writes a machine-readable summary and per-record listing to ``reports/<session>/
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from cyberfw.exceptions import ReportError
 from cyberfw.logging import get_logger
 from cyberfw.pipeline.engine import PipelineResult
-from cyberfw.report.run_info import RunInfo
+from cyberfw.report.run_info import RunInfo, replace_text
 
 if TYPE_CHECKING:
     from cyberfw.report.diff import RunDiff
@@ -41,6 +42,8 @@ def report_payload(result: PipelineResult, run: RunInfo | None = None) -> dict[s
                 "error": nr.error,
                 **({"cut": nr.cut} if nr.cut else {}),
                 **({"notes": nr.notes} if nr.notes else {}),
+                **({"stalled": True} if nr.stalled else {}),
+                **({"unfinished": True} if nr.unfinished else {}),
             }
             for nr in result.nodes
         ],
@@ -58,6 +61,7 @@ def generate_json_report(
     reports_dir: Path | None = None,
     run: RunInfo | None = None,
     changes: RunDiff | None = None,
+    interim: bool = False,
 ) -> Path:
     """Write the JSON report and return its path.
 
@@ -65,7 +69,8 @@ def generate_json_report(
     report.json`` is used (creating directories as needed). ``run`` fills the
     provenance block (``run``: pipeline, seed, timing, tool versions); it is
     always present so consumers can rely on its keys. ``changes`` — the
-    comparison with an earlier run — adds a ``changes`` block when given.
+    comparison with an earlier run — adds a ``changes`` block when given. An ``interim``
+    report, one of many while the scan goes on, is not announced in the log.
     """
     path = _resolve_path(output_path, session_id, reports_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -73,10 +78,10 @@ def generate_json_report(
     if changes is not None:
         payload["changes"] = changes.as_dict()
     try:
-        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        replace_text(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
     except OSError as exc:
         raise ReportError(f"cannot write {path}: {exc}") from exc
-    LOG.info("JSON report written to %s", path)
+    LOG.log(logging.DEBUG if interim else logging.INFO, "JSON report written to %s", path)
     return path
 
 

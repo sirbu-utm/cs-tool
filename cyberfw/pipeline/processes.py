@@ -17,10 +17,11 @@ import asyncio
 import contextlib
 import os
 import signal
+import subprocess
 import sys
 import threading
 from collections.abc import Callable, Iterator
-from typing import Any
+from typing import Any, NamedTuple
 
 from cyberfw.logging import get_logger
 
@@ -33,6 +34,17 @@ _CREATE_SUSPENDED = 0x00000004
 #: POSIX: the process groups of the tools running now, for the signals a whole run
 #: shares with them (Ctrl+Z pauses them along with cyberfw).
 _LIVE: set[int] = set()
+
+
+class Usage(NamedTuple):
+    """What the processes of a group have used since they started."""
+
+    #: Seconds of CPU time.
+    cpu: float
+    #: Reads, writes and the like: every operation on Windows, the network's among them; on
+    #: Linux also each time a thread went to wait for something, as for an answer. ``None``
+    #: where the system does not say (macOS).
+    io: int | None
 
 
 class ProcessGroup:
@@ -88,6 +100,14 @@ class ProcessGroup:
             _signal_group(self._pgid, signal.SIGKILL)
             return True
 
+    def usage(self) -> Usage | None:
+        """What the group has used so far; ``None`` when the system does not tell. Off
+        Windows it reads the process table: not for the event loop's own thread."""
+        if sys.platform == "win32":
+            return _job_usage(self._job) if self._job is not None else None
+        else:
+            return _group_usage(self._pgid) if self._pgid is not None else None
+
     def close(self) -> None:
         """End whatever the tool left running and let go of the group: a second
         ``close`` — or a ``kill`` after it — signals nothing."""
@@ -97,6 +117,18 @@ class ProcessGroup:
         if self._pgid is not None:
             _LIVE.discard(self._pgid)
         self._job = self._pgid = None
+
+
+def _seconds(clock: str) -> float:
+    """``ps``'s ``[days-][hours:]minutes:seconds[.hundredths]`` as seconds; 0 for anything else."""
+    days, _, rest = clock.rpartition("-")
+    try:
+        total = 0.0
+        for part in rest.split(":"):
+            total = total * 60 + float(part)
+        return total + 86400 * int(days or 0)
+    except ValueError:
+        return 0.0
 
 
 @contextlib.contextmanager
@@ -172,6 +204,7 @@ if sys.platform == "win32":
     _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
     _STILL_ACTIVE = 259
     _ERROR_ACCESS_DENIED = 5
+    _JOB_OBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION = 8
     _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
     #: The job's last handle closing — cyberfw's, at :meth:`ProcessGroup.close` or
     #: when cyberfw itself dies — ends every process still in it.
@@ -196,6 +229,19 @@ if sys.platform == "win32":
             for name in ("Reads", "Writes", "Others", "ReadBytes", "WriteBytes", "OtherBytes")
         ]
 
+    class _Accounting(ctypes.Structure):
+        _fields_ = [
+            ("TotalUserTime", ctypes.c_int64),
+            ("TotalKernelTime", ctypes.c_int64),
+            ("ThisPeriodTotalUserTime", ctypes.c_int64),
+            ("ThisPeriodTotalKernelTime", ctypes.c_int64),
+            ("TotalPageFaultCount", wintypes.DWORD),
+            ("TotalProcesses", wintypes.DWORD),
+            ("ActiveProcesses", wintypes.DWORD),
+            ("TotalTerminatedProcesses", wintypes.DWORD),
+            ("IoInfo", _IoCounters),
+        ]
+
     class _ExtendedLimits(ctypes.Structure):
         _fields_ = [
             ("BasicLimitInformation", _BasicLimits),
@@ -212,6 +258,10 @@ if sys.platform == "win32":
     _kernel32.CreateJobObjectW.restype = wintypes.HANDLE
     _kernel32.SetInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD)
     _kernel32.SetInformationJobObject.restype = wintypes.BOOL
+    _kernel32.QueryInformationJobObject.argtypes = (
+        wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD, wintypes.LPDWORD,
+    )
+    _kernel32.QueryInformationJobObject.restype = wintypes.BOOL
     _kernel32.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
     _kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
     _kernel32.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
@@ -234,6 +284,18 @@ if sys.platform == "win32":
             return not _kernel32.GetExitCodeProcess(process, ctypes.byref(code)) or code.value == _STILL_ACTIVE
         finally:
             _kernel32.CloseHandle(process)
+
+    def _job_usage(job: int) -> Usage | None:
+        """What every process of ``job`` has used, those that ended included."""
+        spent = _Accounting()
+        if not _kernel32.QueryInformationJobObject(
+            job, _JOB_OBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION, ctypes.byref(spent), ctypes.sizeof(spent), None
+        ):
+            return None
+        return Usage(
+            cpu=(spent.TotalUserTime + spent.TotalKernelTime) / 1e7,  # of 100 ns each
+            io=spent.IoInfo.Reads + spent.IoInfo.Writes + spent.IoInfo.Others,
+        )
 
     def _new_job() -> int:
         """A Job Object that ends its processes when its last handle closes."""
@@ -289,6 +351,40 @@ else:
         except PermissionError:
             return True
         return True
+
+    def _group_usage(pgid: int) -> Usage | None:
+        """What the living processes of the group ``pgid`` have used."""
+        if not os.path.isdir("/proc/self"):
+            return _ps_usage(pgid)
+        cpu, io = 0, 0
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
+                continue
+            try:
+                with open(f"/proc/{entry}/stat", encoding="utf-8", errors="replace") as handle:
+                    fields = handle.read().rpartition(")")[2].split()  # the name may hold spaces
+                if int(fields[2]) != pgid:
+                    continue
+                cpu += int(fields[11]) + int(fields[12])
+                with open(f"/proc/{entry}/io", encoding="ascii") as handle:
+                    io += sum(int(line.split()[1]) for line in handle if line.startswith(("syscr", "syscw")))
+                for thread in os.listdir(f"/proc/{entry}/task"):
+                    with open(f"/proc/{entry}/task/{thread}/status", encoding="utf-8", errors="replace") as handle:
+                        io += sum(int(line.split()[1]) for line in handle if line.startswith("voluntary_ctxt"))
+            except (OSError, ValueError, IndexError):  # it ended meanwhile, or is not ours to read
+                continue
+        return Usage(cpu=cpu / os.sysconf("SC_CLK_TCK"), io=io)
+
+    def _ps_usage(pgid: int) -> Usage | None:
+        """The same where there is no ``/proc`` (macOS): CPU time alone."""
+        try:
+            listed = subprocess.run(
+                ["ps", "-axo", "pgid=,time="], capture_output=True, text=True, timeout=10, check=True
+            ).stdout
+        except (OSError, subprocess.SubprocessError):
+            return None
+        rows = (line.split() for line in listed.splitlines())
+        return Usage(cpu=sum(_seconds(row[1]) for row in rows if len(row) == 2 and row[0] == str(pgid)), io=None)
 
     def _signal_group(pgid: int, signum: signal.Signals) -> None:
         """Send ``signum`` to every process in the group ``pgid`` (none left: a no-op)."""

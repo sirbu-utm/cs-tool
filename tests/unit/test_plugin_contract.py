@@ -66,6 +66,8 @@ CONTRACT_1: dict[str, object] = {
             "max_parallel": "0",
             "per_target": "False",
             "prepare_inputs": "def(self, inputs: 'list[str]') -> 'list[str]'",
+            "progress": "def(self, text: 'str') -> 'tuple[int, int] | None'",
+            "quiet_limit": "1800.0",
             "rate_args": "def(self, ctx: 'ToolContext', flag: 'str' = '-rate-limit') -> 'list[str]'",
             "read_stderr": "def(self, line: 'str') -> 'None'",
             "redact_secrets": "True",
