@@ -42,6 +42,7 @@ __all__ = [
     "MailSecurity",
     "as_int",
     "as_mapping",
+    "targets_of",
     "validate_record",
 ]
 
@@ -346,9 +347,14 @@ class GowitnessResult(ToolRecord):
 
 # -- RustScan ------------------------------------------------------------------
 class RustscanResult(ToolRecord):
-    """Port scan (RustScan): ``{"host", "ports_list", "port_state"}``."""
+    """Port scan (RustScan): ``{"host", "ports_list", "port_state"}``.
+
+    RustScan prints an address, whatever it was given; ``host`` is the name it was scanned
+    for when that is known, and ``ip`` the address.
+    """
 
     host: str = ""
+    ip: ExtraText = ""
     ports_list: str = ""
     port_state: str = "open"
 
@@ -717,6 +723,14 @@ def as_int(value: Any) -> int:
 def as_mapping(value: Any) -> dict[str, Any]:
     """A record's field as a JSON object, or an empty one when it holds something else."""
     return value if isinstance(value, dict) else {}
+
+
+def targets_of(record: ToolRecord) -> list[str]:
+    """What a later stage scans for ``record``: its target, or ``host:port`` for each port of
+    a host whose open ports came in one record (RustScan)."""
+    listed = ",".join(_texts(getattr(record, "ports_list", None)))
+    host = f"[{record.target}]" if ":" in record.target else record.target
+    return [f"{host}:{port.strip()}" for port in listed.split(",") if port.strip()] or [record.target]
 
 
 def validate_record(tool: str, line: str, lineno: int) -> ToolRecord:

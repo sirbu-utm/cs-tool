@@ -161,23 +161,35 @@ def _skip(nodes: list[Node], names: Sequence[str]) -> list[Node]:
 
 def _leave_out_missing(nodes: list[Node], manager: ToolManager, tools_dir: Path) -> tuple[list[Node], list[str]]:
     """``nodes`` without the optional ones whose tool cannot run, and a warning for each.
+    Those only the user leaves out (``Node.by_hand``) stay, and block the run.
 
     A tool the registry does not list is left out without a word, as gowitness is: whose
     registry it is chose its tools.
     """
     listed = set(manager.registry.names())
     states = {
-        node.tool: tool_state(manager, node.tool, tools_dir) for node in nodes if node.optional and node.tool in listed
+        node.tool: tool_state(manager, node.tool, tools_dir)
+        for node in nodes if node.optional and not node.by_hand and node.tool in listed
     }
     needed = {node.tool for node in nodes if not node.optional}  # without one of those nothing runs: a blocker
+    # Installed, and still of no use: gowitness without a browser.
+    requirements = {
+        name: missing for name, state in states.items()
+        if state == "ready" and (missing := manager.adapter_class(name).missing_requirement(tools_dir)) is not None
+    }
     leaving = [
-        node for node in nodes if node.optional and node.tool not in needed and states.get(node.tool) != "ready"
+        node for node in nodes
+        if node.optional and not node.by_hand and node.tool not in needed
+        and (states.get(node.tool) != "ready" or node.tool in requirements)
     ]
     if not leaving:
         return nodes, []
     kept, followed = _without(nodes, {node.stage for node in leaving})
     warnings = []
     for node in leaving:
+        if node.tool in requirements:
+            warnings.append(f"the {node.stage} stage is left out: {requirements[node.tool]}")
+            continue
         if node.tool in states:
             also = [other.stage for other in followed if node.stage in stage_sources(nodes)[other.stage]]
             stages = f"the {' and '.join([node.stage, *also])} stage{'s are' if also else ' is'} left out"
@@ -247,6 +259,8 @@ def prepare_pipeline(
         ),
         max_httpx=max_httpx,
     )
+    if gowitness is False:  # a YAML pipeline may have the stage
+        skip = [*skip, *(node.stage for node in nodes if node.tool == "gowitness" and node.optional)]
     nodes, left_out = _leave_out_missing(_skip(nodes, skip), manager, settings.tools_dir)
     for node in nodes:
         manager.spec(node.tool)
@@ -283,19 +297,19 @@ def plan_of(prepared: PreparedPipeline) -> Plan:
 def choose_wordlist(settings: Settings, wordlist: str | None, *, ffuf: bool, observer: RunObserver) -> str | None:
     """The wordlist every stage is offered: the one given, else the configured one.
 
-    With ``ffuf`` and neither, the fuzz stage falls back to the bundled list — the
+    When ``ffuf`` runs and there is neither, its stage falls back to the bundled list — the
     note says which, or that there is none and the stage will be skipped."""
     chosen = wordlist or settings.wordlist
     if ffuf and not chosen:
         bundled = default_wordlist()
         if bundled is not None:
             observer.on_note(Note(
-                "info", f"--ffuf: no wordlist given, using the bundled {bundled.name} (pass --wordlist <path> to override)"
+                "info", f"ffuf: no wordlist given, using the bundled {bundled.name} (pass --wordlist <path> to override)"
             ))
         else:
             observer.on_note(Note(
                 "warn",
-                "--ffuf needs a wordlist and the bundled default was not found; "
+                "ffuf needs a wordlist and the bundled default was not found; "
                 "the fuzz stage will be skipped. Re-run with --wordlist <path>.",
             ))
     return chosen

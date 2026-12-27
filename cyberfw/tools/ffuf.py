@@ -5,22 +5,42 @@ whatever live hosts the previous stage handed over. Ffuf cannot run without a
 wordlist (``-w``): one may be supplied via ``--wordlist`` (CLI) / ``wordlist``
 (config), and otherwise the framework falls back to the small bundled list
 (``wordlists/common.txt``), so ``--ffuf`` works out of the box.
+
+A request that fails twice is given up, and its word with it. ffuf only counts those on
+stderr; :meth:`FfufTool.read_stderr` keeps the count for the report, where a short list
+would otherwise read as "nothing else there".
 """
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from cyberfw.exceptions import ToolNotFoundError
 from cyberfw.pipeline.schemas import FfufResult
-from cyberfw.plugin import BaseTool, ToolContext, ToolPlugin
+from cyberfw.plugin import BaseTool, ToolContext, ToolPlugin, ToolSpec
 from cyberfw.resources import default_wordlist
+
+#: The progress ffuf ends with: every word done, and how many requests failed.
+_DONE = re.compile(r"Progress: \[(\d+)/\1\][^\n]*?Errors: (\d+)")
 
 
 class FfufTool(BaseTool):
     per_target = True
 
     extra_input_prompt = "Wordlist path"
+
+    def __init__(self, spec: ToolSpec, binary: Path) -> None:
+        super().__init__(spec, binary)
+        self._lost = 0
+
+    def read_stderr(self, line: str) -> None:
+        done = _DONE.findall(line)  # printed twice at the end, with the same count
+        if done and int(done[-1][1]):
+            self._lost += int(done[-1][1])
+            self.notes[:] = [
+                f"{self._lost:,} request(s) got no answer, so paths may be missing: try a lower --rate-limit"
+            ]
 
     def build_cmd(self, ctx: ToolContext) -> list[str]:
         targets = ctx.inputs if ctx.inputs else ([ctx.target] if ctx.target else [])

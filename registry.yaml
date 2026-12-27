@@ -97,8 +97,9 @@ ffuf:
   binary: ffuf
   # 30 s per request (10 by default). -ac first asks for names that cannot exist and leaves
   # out what looks like the answer: a site that says "200" to everything would otherwise
-  # give a hit for every word of the list
-  interactive_input: {-timeout: "30", -ac: ""}
+  # give a hit for every word of the list. 100 requests per second per site (no limit by
+  # default): at full speed a small server turns connections away, and those words are lost
+  interactive_input: {-timeout: "30", -ac: "", -rate: "100"}
 
 rustscan:
   repo: RustScan/RustScan

@@ -621,7 +621,7 @@ def _secrets_section(records: list[ToolRecord]) -> str:
         return ""
     served = any(_served(record) for record in records)
     hint = (
-        "<p>trufflehog knows a key by its shape. cyberfw never tries one, so a key listed here may be a sample "
+        "<p>The tools know a key by its shape. cyberfw never tries one, so a key listed here may be a sample "
         "or already revoked.</p>"
         if served
         else ""

@@ -1,5 +1,9 @@
 """Gitleaks adapter — secret & key detection in a local directory.
 
+In a pipeline it reads the pages and scripts katana saved, as trufflehog does: each knows
+keys the other does not. A finding then names the file's address on the site and the line
+in it.
+
 Targets gitleaks v8.x, whose scanning commands are ``dir`` (files) and ``git``
 (repos); the old ``detect`` verb is gone. We scan a directory of files with
 ``dir <path> -f json -r - --exit-code 0``:
@@ -21,8 +25,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from cyberfw.pipeline.schemas import GitleaksResult
+from cyberfw.pipeline.schemas import GitleaksResult, as_int
 from cyberfw.plugin import BaseTool, ParseError, ToolContext, ToolPlugin, ToolRecord
+from cyberfw.tools.pages import place_of, saved_pages
 
 
 class GitleaksTool(BaseTool):
@@ -31,6 +36,8 @@ class GitleaksTool(BaseTool):
 
     target_prompt = "Local repository path"
 
+    #: The directory of the pages katana saved, when it is those it reads.
+    _pages: str | None = None
     #: The repository whose history is still to be read.
     _history: str | None = None
     #: What the files gave: ``(rule, line, path)``. History has the same again.
@@ -43,7 +50,15 @@ class GitleaksTool(BaseTool):
                 "gitleaks requires an existing local repository directory; URLs are not supported."
             )
 
+    def inputs_from(self, records: list[ToolRecord], seed: str | None = None) -> list[str]:
+        """The one directory katana saved the pages in."""
+        found = saved_pages(records)
+        self._pages = found[0] if found else None
+        return found
+
     def build_cmd(self, ctx: ToolContext) -> list[str]:
+        if self._pages is not None and ctx.inputs == [self._pages]:
+            return self._command("dir", self._pages)
         if ctx.inputs:
             raise ValueError("gitleaks does not support --list / inputs; use --target with one local directory.")
         folder = Path(ctx.target or "").expanduser()
@@ -88,6 +103,11 @@ class GitleaksTool(BaseTool):
                 continue
             if self.redact_secrets:
                 item = self._redact(item)
+            if self._pages is not None:
+                on_site = _on_site(item)
+                if on_site is None:
+                    continue
+                item = on_site
             rec = GitleaksResult(tool=self.name, line_number=index, raw=json.dumps(item), **item)
             rec.target = rec.file_path
             rec.kind = "secret"
@@ -114,6 +134,16 @@ class GitleaksTool(BaseTool):
     @property
     def input_flag(self) -> str | None:
         return None
+
+
+def _on_site(item: dict[str, object]) -> dict[str, object] | None:
+    """A finding in a page katana saved, by the page's address and the line in it; ``None``
+    when it is not in what the site sent."""
+    found = place_of(str(item.get("File") or ""), as_int(item.get("StartLine")))
+    if found is None or not found[0].startswith(("http://", "https://")):  # katana's own list of pages
+        return None
+    where, line = found
+    return {**item, "File": where, "StartLine": line, "EndLine": line, "Fingerprint": f"{where}:{item.get('RuleID')}:{line}"}
 
 
 PLUGIN = ToolPlugin(contract=1, adapter=GitleaksTool, record=GitleaksResult)

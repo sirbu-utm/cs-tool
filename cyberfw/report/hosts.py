@@ -205,6 +205,11 @@ def collect_hosts(records: Iterable[ToolRecord]) -> list[Host]:
         known = next((name for name in names if name in hosts), service.host or service.ip)
         if known:
             _file_service(host_for(known), service)
+        # nmap looks at a port of an address once: the other names that have it open share
+        # the server behind it.
+        for name in same:
+            if name != known and (service.port, service.protocol or "tcp") in hosts[name].ports:
+                _file_service(hosts[name], service)
     for network in networks:
         for host in hosts.values():
             if network.ip in host.addresses or network.ip == host.name:
@@ -246,6 +251,7 @@ def _file(host: Host, record: ToolRecord) -> None:
             port = host.port(number, str(getattr(record, "protocol", "") or "tcp"), record.tool)
             port.encrypted = port.encrypted or data.get("tls") is True
     elif kind == "scan":
+        _add(host.addresses, str(getattr(record, "ip", "") or ""))
         for open_port in texts(getattr(record, "ports_list", "")):
             if open_port.isdigit():
                 host.port(int(open_port), "tcp", record.tool)

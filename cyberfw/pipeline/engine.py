@@ -97,6 +97,9 @@ class Node:
     #: The pipeline is worth running without this stage: it is left out, with a
     #: warning, when its tool is not installed (see :mod:`cyberfw.core.scan`).
     optional: bool = False
+    #: With ``optional``: only the user leaves it out (``--skip``). Without its tool the run
+    #: does not start, so a scan that is meant to be complete is never quietly less.
+    by_hand: bool = False
 
     def __post_init__(self) -> None:
         allow = {"-", "_", ".", "/", "\\", ":"}

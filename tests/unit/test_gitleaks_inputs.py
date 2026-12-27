@@ -14,7 +14,7 @@ from cyberfw.cli import app
 from cyberfw.config import Settings
 from cyberfw.manager import ToolManager
 from cyberfw.manager.registry import ToolRegistry, ToolSpec
-from cyberfw.pipeline.schemas import ToolRecord
+from cyberfw.pipeline.schemas import KatanaResult, ToolRecord
 from cyberfw.plugin import ToolContext
 from cyberfw.tools import adapter_for
 from cyberfw.tools.gitleaks import GitleaksTool
@@ -97,6 +97,19 @@ def test_an_empty_list_still_runs_nothing(manager: ToolManager, commands: list[l
     assert outcome.succeeded
     assert outcome.result.records == []
     assert commands == []
+
+
+def test_a_directory_list_is_still_refused_after_the_pages_of_a_crawl(manager: ToolManager, tmp_path: Path) -> None:
+    adapter = GitleaksTool(manager.spec("gitleaks"), Path(sys.executable))
+    page = KatanaResult(tool="katana", kind="page", target="https://a.example.com/", stored=str(tmp_path / "a" / "0f.txt"))
+
+    pages = adapter.inputs_from([page])
+
+    assert pages == [str(tmp_path / "a")]
+    assert adapter.build_cmd(ToolContext(inputs=pages))[1:3] == ["dir", pages[0]] and adapter.follow_up() is None
+    with pytest.raises(ValueError, match="--list"):
+        adapter.build_cmd(ToolContext(inputs=[*pages, "repo"]))
+    assert adapter.inputs_from([]) == []
 
 
 def _leak(file: str, line: int, commit: str = "") -> dict[str, object]:

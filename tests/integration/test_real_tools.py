@@ -197,6 +197,21 @@ def test_naabu_command_accepted() -> None:
     _assert_flags_accepted("naabu", blob)
 
 
+# -- Lists of targets ----------------------------------------------------------
+@pytest.mark.parametrize(
+    "name", ["subfinder", "naabu", "rustscan", "httpx", "nuclei", "katana", "dnsx", "urlfinder", "tlsx"]
+)
+def test_a_list_of_targets_is_accepted(name: str, tmp_path: Path) -> None:
+    """A stage that reads other stages gets a file, by another flag than a single target."""
+    adapter = _adapter(name)
+    targets = tmp_path / "targets.input"
+    targets.write_text("127.0.0.1:9\n" if name in ("httpx", "nuclei", "katana", "tlsx") else "127.0.0.1\n", encoding="utf-8")
+    cmd = adapter.build_cmd(ToolContext(input_file=targets, inputs=[targets.read_text(encoding="utf-8").strip()]))
+
+    assert str(targets) in cmd
+    _assert_flags_accepted(name, _run(cmd, timeout=15)[1])
+
+
 # -- gitleaks (local, exercises the buffered JSON-array parse) ------------------
 async def test_gitleaks_finds_a_planted_secret(tmp_path: Path) -> None:
     adapter = _adapter("gitleaks")

@@ -347,6 +347,44 @@ class TestUrlfinder:
         assert tool.follow_up() is None and tool.notes == []  # it answered in the end
 
 
+# -- names and open ports ------------------------------------------------------------------
+def _open(host: str, port: int, ip: str = "192.0.2.1") -> ToolRecord:
+    return validate_record("naabu", json.dumps({"host": host, "ip": ip, "port": port}), 1)
+
+
+class TestOpenPorts:
+    @pytest.mark.parametrize(
+        ("seed", "port", "asked"),
+        [
+            ("a.example.com", 443, ["a.example.com:443"]),
+            ("https://A.example.com/", 443, ["a.example.com:443"]),
+            ("a.example.com", 80, ["a.example.com:80"]),
+            ("a.example.com", 8443, ["a.example.com", "a.example.com:8443"]),
+            ("https://a.example.com/app", 443, ["https://a.example.com/app", "a.example.com:443"]),
+        ],
+    )
+    def test_a_site_is_asked_for_by_name_or_by_port_but_not_twice(self, seed: str, port: int, asked: list[str]) -> None:
+        records = [ToolRecord(tool="seed", kind="host", target=seed), _open("a.example.com", port)]
+
+        assert _tool("httpx").inputs_from(records) == asked
+
+    def test_a_port_two_names_share_is_looked_at_once(self) -> None:
+        records = [
+            _open("a.example.com", 22), _open("b.example.com", 22), _open("b.example.com", 25),
+            _open("c.example.com", 22, ip="192.0.2.2"), _live("https://d.example.com"),
+        ]
+        once = ["a.example.com:22", "b.example.com:25", "c.example.com:22", "https://d.example.com"]
+
+        assert _tool("nmap").inputs_from(records) == once
+        assert _tool("nuclei").inputs_from(records) == once
+
+    def test_an_address_crawled_on_its_own_port_is_not_an_old_one(self) -> None:
+        archived = [validate_record("urlfinder", json.dumps({"url": f"https://a.example.com/{page}"}), 1) for page in ("x", "y")]
+        records = [_live("https://a.example.com:443"), _crawled("https://a.example.com:443/x"), *archived]
+
+        assert leads.old_addresses(records) == ["https://a.example.com/y"]
+
+
 # -- tlsx -------------------------------------------------------------------------------
 _TLS = json.dumps({
     "host": "a.example.com", "ip": "192.0.2.1", "port": "8443", "tls_version": "tls13", "cipher": "TLS_AES_128_GCM_SHA256",

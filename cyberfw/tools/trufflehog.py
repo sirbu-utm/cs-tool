@@ -15,17 +15,15 @@ default) :meth:`TrufflehogTool.clean_line` does it, before anything shows or kee
 from __future__ import annotations
 
 import json
-import os
-import re
 from pathlib import Path
 
-from cyberfw.pipeline.schemas import KatanaResult, TrufflehogResult, as_mapping
+from cyberfw.pipeline.schemas import TrufflehogResult, as_mapping
 from cyberfw.plugin import BaseTool, ToolContext, ToolPlugin, ToolRecord
+from cyberfw.tools.pages import place_of, saved_pages
 
 #: The fields that hold no part of the key. Any other may, in this version or the next.
 _SAFE = ("SourceMetadata", "DetectorName", "DetectorDescription", "DecoderName", "Verified", "Redacted", "ExtraData")
 _HIDDEN = "REDACTED"
-_STATUS_LINE = re.compile(r"HTTP/\d(?:\.\d)? \d{3}")
 
 
 class TrufflehogTool(BaseTool):
@@ -41,8 +39,7 @@ class TrufflehogTool(BaseTool):
 
     def inputs_from(self, records: list[ToolRecord], seed: str | None = None) -> list[str]:
         """The one directory katana saved the pages in."""
-        saved = [record.stored for record in records if isinstance(record, KatanaResult) and record.stored]
-        return [os.path.commonpath([os.path.dirname(path) for path in saved])] if saved else []
+        return saved_pages(records)
 
     def build_cmd(self, ctx: ToolContext) -> list[str]:
         cmd = [str(self.binary), "filesystem", "--json", "--no-verification", "--no-update", *self.static_flags()]
@@ -73,7 +70,7 @@ class TrufflehogTool(BaseTool):
             if "DetectorName" not in data:
                 continue
             source = as_mapping(as_mapping(as_mapping(data.get("SourceMetadata")).get("Data")).get("Filesystem"))
-            found = _place(str(source.get("file") or ""), int(source.get("line") or 0))
+            found = place_of(str(source.get("file") or ""), int(source.get("line") or 0))
             if found is None:
                 continue
             where, number = found
@@ -94,28 +91,6 @@ class TrufflehogTool(BaseTool):
                 facts=as_mapping(data.get("ExtraData")),
             ))
         return list(records.values())
-
-
-def _place(path: str, line: int) -> tuple[str, int] | None:
-    """Where a key is: the page katana saved as ``path`` and the line in it, or any other
-    file as it is. ``None`` when it is not in what the site sent.
-
-    A saved page is its address, katana's request, the response headers and the body.
-    """
-    try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
-            address = handle.readline().strip()
-            if not address.startswith(("http://", "https://")) or handle.readline().strip():
-                return path, line
-            answered = False
-            for number, text in enumerate(handle, start=3):
-                if not answered:
-                    answered = _STATUS_LINE.match(text) is not None
-                elif not text.strip():
-                    return (address, line - number) if line > number else None
-    except OSError:
-        return path, line
-    return (address, line) if answered else (path, line)
 
 
 PLUGIN = ToolPlugin(contract=1, adapter=TrufflehogTool, record=TrufflehogResult)

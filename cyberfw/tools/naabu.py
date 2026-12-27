@@ -17,7 +17,7 @@ class NaabuTool(BaseTool):
 
     @property
     def input_flag(self) -> str | None:
-        return "-iL"
+        return "-list"
 
     def prepare_inputs(self, inputs: list[str]) -> list[str]:
         return [hostname_of(host) for host in inputs]
@@ -28,7 +28,7 @@ class NaabuTool(BaseTool):
         if ctx.target:
             cmd += ["-host", hostname_of(ctx.target)]
         elif ctx.input_file:
-            cmd += ["-iL", str(ctx.input_file)]
+            cmd += ["-list", str(ctx.input_file)]
         return cmd
 
 

@@ -245,7 +245,8 @@ asked in one form: `» Target (domain, URL or host):`.
 Other tools come as plugins — see "Plugins".
 
 `gitleaks` does not scan web addresses. It needs an existing local folder, for
-example `C:\Projects\app` or `/home/user/app`.
+example `C:\Projects\app` or `/home/user/app`. In the `full-scan` pipeline that is the
+folder of the pages katana downloaded, and a finding names the page's address.
 
 Found secrets are **redacted by default**: gitleaks runs with `--redact`, and
 the framework also replaces the value with `REDACTED` while parsing, so a live
@@ -273,6 +274,10 @@ CVEs known for it.
 fills in no form. It also notes the email addresses and the other hosts the pages mention. How far it goes is set in `registry.yaml`: links three deep, at most
 300 pages and 10 minutes per site, 50 requests per second in all.
 
+`ffuf` sends 100 requests per second to a site (`--rate-limit` changes that): at full speed
+a small server turns connections away, and the words behind them are lost. When some still
+get no answer, the console and the report say how many.
+
 `tlsx` tries TLS 1.0 to 1.3. SSL 3.0 is not tried, and the ciphers of TLS 1.3 are not
 listed: they are fixed by the protocol.
 
@@ -281,9 +286,11 @@ archive that does not answer is asked up to four times, and is then named in the
 so an empty list is not mistaken for "nothing there". At most 5,000 addresses are kept; images, styles and fonts are not.
 
 `rustscan` passes the scanner a hostname instead of a URL and only discovers
-open ports. Service and version detection is done by a separate tool, `nmap`:
-the `services` stage of the built-in `ports-to-vuln` pipeline runs `nmap -sV`
-on the ports naabu found.
+open ports, all 65,535 of them. Service and version detection is done by a separate
+tool, `nmap`: the `services` stage of the built-in `ports-to-vuln` and `full-scan`
+pipelines runs `nmap -sV` on the ports found. RustScan itself prints addresses, not
+names. In a pipeline that has dnsx or naabu before it an address is scanned once, and
+its ports are listed under every name that has it.
 
 ### Local tools (`source: local`)
 
@@ -373,6 +380,9 @@ cyberfw pipeline recon-to-vuln --plan
 
 # A pipeline from pipelines/<name>.yaml (see "Your own pipelines")
 cyberfw pipeline ports-to-vuln --target example.com
+
+# Every tool in one run, ffuf and screenshots included (see "Everything at once")
+cyberfw pipeline full-scan --target example.com
 
 # After the scan the pipeline checks TLS certificates, domain mail spoofing
 # (SPF/DMARC), the danger of found CVEs and VirusTotal reputation — any of
@@ -829,7 +839,7 @@ cyberfw schedule recon-to-vuln -t example.com --remove                     # rem
 
 The frequency is `--every daily|weekly|hourly` and `--at HH:MM` (hourly needs
 no time); `--cron "<expression>"` sets cron directly (POSIX only). Scan flags
-(`--ffuf`, `--no-mail`, `--alert-severity` and so on) are passed on to the
+(`--ffuf`, `--skip`, `--no-mail`, `--alert-severity` and so on) are passed on to the
 scheduled `pipeline`. There are no external channels (Telegram, webhook, email)
 yet — only the local exit code and the log.
 
@@ -978,14 +988,56 @@ The log level and writing logs to a file are controlled by
 
 The local configuration file is ignored by Git.
 
+## Everything at once: `full-scan`
+
+`cyberfw pipeline full-scan --target example.com` runs all fourteen tools, each on what
+the others found:
+
+| Stage | Tool | Reads | What for |
+|---|---|---|---|
+| `subdomains` | subfinder | the target | subdomains from passive sources |
+| `archive` | urlfinder | the target | addresses web archives remember, and the names in them |
+| `dns` | dnsx | the target, `subdomains`, `archive` | addresses and DNS records of every name |
+| `ports` | naabu | the target, `subdomains`, `dns` | the 1,000 most common ports of every name |
+| `all_ports` | rustscan | the target, `dns`, `ports` | all 65,535 ports of every address |
+| `services` | nmap | `ports`, `all_ports` | services and versions on the open ports |
+| `live_http` | httpx | the target, `subdomains`, `dns`, `ports`, `all_ports` | the sites behind the names and ports |
+| `crawl` | katana | `live_http` | pages, forms, API addresses |
+| `tls` | tlsx | `live_http`, `ports`, `all_ports` | TLS versions and ciphers |
+| `leads` | httpx | `live_http`, `dns`, `archive`, `crawl`, `tls` | hosts and old addresses nobody had listed |
+| `fuzz` | ffuf | `live_http`, `leads` | hidden paths, by the wordlist |
+| `screenshots` | gowitness | `live_http`, `leads` | what each site looks like |
+| `vulns` | nuclei | `live_http`, `crawl`, `leads`, `ports`, `all_ports` | vulnerabilities of the sites and of the ports with no site |
+| `secrets` | trufflehog | `crawl` | keys in the pages and scripts |
+| `leaks` | gitleaks | `crawl` | the same, by its own rules: each knows keys the other does not |
+
+Every tool has to be there. When one is missing, or gowitness has no browser, the run does
+not start and names it; `cyberfw init` installs them all. Any stage but those of subfinder,
+httpx and nuclei can be left out by hand with `--skip <tool or stage>`; `--no-gowitness`
+works too. ffuf takes the bundled `wordlists/common.txt` unless `--wordlist` or the
+`wordlist` setting names another list. How far each tool goes is set in `registry.yaml`.
+
+A host that only a certificate, a page or a DNS record names comes up when the ports are
+already scanned: `leads` finds its site, and ffuf, gowitness and nuclei look at it, but not
+the port scanners and the crawl.
+
+An open port that several names of one address share is given to nmap, and to nuclei when
+no site is on it, once; the report shows the service under each of the names. A key both
+trufflehog and gitleaks recognise is listed by each.
+
+This is the loudest and longest scan cyberfw has. rustscan needs a minute or two for an
+address that drops packets, and the sites are looked for only when it is done: leave it out
+with `--skip rustscan` when there are many addresses. In the launcher the pipeline is in
+the list (`r`), but it is not the one Enter picks.
+
 ## Your own pipelines
 
 Besides the built-in `recon-to-vuln`, any `pipelines/<name>.yaml` file (the
 directory is set by the `pipelines_dir` key) is a pipeline that runs by the
 file name: `cyberfw pipeline <name> --target ...`; it also appears in the
-launcher's selection list (`r`). The repository includes an example,
-`pipelines/ports-to-vuln.yaml` — an active variant of recon-to-vuln through
-naabu:
+launcher's selection list (`r`). The repository includes `pipelines/full-scan.yaml`
+(see above) and an example, `pipelines/ports-to-vuln.yaml` — an active variant of
+recon-to-vuln through naabu:
 
 ```yaml
 description: Active port scan, HTTP probe of the open ports, then nuclei on the live services
@@ -999,7 +1051,8 @@ nodes:
     input_from: live_http  # or any earlier stage's, by name; a list ([live_http, crawl])
                            # for several, `seed` for the target of the pipeline
                            # (alone or in a list)
-    optional: false        # true: left out, with a warning, when the tool is not installed
+    optional: false        # true: left out, with a warning, when the tool is not installed;
+                           # skip: only with --skip, a missing tool stops the run
     max_records: 0         # trim the stage output (0 = no limit)
     severity: critical,high # optional: nuclei -severity for this stage
     tags: cve               # optional: nuclei -tags for this stage
@@ -1035,8 +1088,9 @@ pipeline. Errors in the file (a typo in a key, `input_from` pointing to a
 missing or later stage, a repeated `stage`, a tool missing from
 `registry.yaml`) are caught before the run and end the command with code 2.
 The `--ffuf`/`--gowitness`/`--max-httpx` flags belong to `recon-to-vuln`; for
-a YAML pipeline they are ignored with a warning. If the names match, the
-built-in pipeline takes priority.
+a YAML pipeline they are ignored with a warning, unless the file has the stage
+anyway; `--no-gowitness` leaves out a gowitness stage marked `optional`. If the names
+match, the built-in pipeline takes priority.
 
 ## Tool registry
 
@@ -1599,7 +1653,7 @@ cyberfw/
   resources.py           package data and user directories (workspace / installed)
 tests/                   unit and integration tests
 registry.yaml            the declarative release registry (in the wheel — cyberfw/data/)
-pipelines/               your own YAML pipelines (example: ports-to-vuln.yaml; in the wheel — cyberfw/data/)
+pipelines/               YAML pipelines: full-scan, ports-to-vuln and your own (in the wheel — cyberfw/data/)
 cstool.bat               Windows launcher (bootstrap + CLI)
 cstool / start.sh        Linux/macOS launcher (bootstrap + CLI)
 ```

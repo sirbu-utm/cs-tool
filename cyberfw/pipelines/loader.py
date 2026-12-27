@@ -14,7 +14,8 @@ stem, next to the built-in Python ones::
         stage: vulns
         input_from: live_http   # optional: defaults to the previous stage; a list
                                 # names several, `seed` is the pipeline's target
-        optional: true          # optional: left out when the tool is not installed
+        optional: true          # optional: left out when the tool is not installed, or
+                                # with --skip; `skip`: with --skip alone
         max_records: 50         # optional: 0 = unlimited
         severity: critical,high # optional: nuclei -severity for this stage
         tags: cve               # optional: nuclei -tags for this stage
@@ -36,6 +37,7 @@ Whether each ``tool`` is registered is the caller's check (it needs the registry
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -55,8 +57,9 @@ class NodeSpec(BaseModel):
     tool: str = Field(min_length=1)
     stage: str = Field(min_length=1)
     input_from: str | list[str] | None = None
-    #: Leave the stage out, with a warning, when its tool is not installed.
-    optional: bool = False
+    #: ``true``: leave the stage out, with a warning, when its tool is not installed;
+    #: ``skip``: only when the user says so (``--skip``).
+    optional: bool | Literal["skip"] = False
     max_records: int = Field(default=0, ge=0)
     #: Per-stage scan controls (override the run-wide --severity/--tags/--rate-limit
     #: for this stage); unset falls back to the run-wide value.
@@ -109,7 +112,8 @@ def load_pipeline_file(path: Path) -> list[Node]:
             stage=node.stage,
             max_records=node.max_records,
             input_from=tuple(node.input_from) if isinstance(node.input_from, list) else node.input_from,
-            optional=node.optional,
+            optional=bool(node.optional),
+            by_hand=node.optional == "skip",
             severity=node.severity,
             tags=node.tags,
             rate_limit=node.rate_limit,

@@ -169,7 +169,7 @@ def test_ffuf_without_a_wordlist_says_which_list_it_falls_back_to(
 
     assert choose_wordlist(settings, None, ffuf=True, observer=seen) is None
     assert seen.notes[0] == Note(
-        "info", "--ffuf: no wordlist given, using the bundled common.txt (pass --wordlist <path> to override)"
+        "info", "ffuf: no wordlist given, using the bundled common.txt (pass --wordlist <path> to override)"
     )
 
     monkeypatch.setattr(scan, "default_wordlist", lambda: None)
@@ -345,6 +345,32 @@ def test_an_optional_stage_without_its_tool_is_left_out_with_what_reads_only_it(
     assert prepared.warnings == [
         "subfinder is not installed, so the crawl and secrets stages are left out: run `cyberfw init subfinder`"
     ]
+
+
+def test_an_optional_stage_whose_tool_lacks_something_is_left_out(
+    settings: Settings, manager: ToolManager, site_pipeline: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gowitness is of no use without a browser; an optional stage must not stop the run for it."""
+    monkeypatch.setattr(manager.adapter_class("ffuf"), "missing_requirement", classmethod(lambda *_a: "It needs a browser."))
+
+    prepared = prepare_pipeline(site_pipeline, "example.com", settings=settings, manager=manager)
+
+    assert prepared.ready and "secrets" not in _reads(prepared)
+    assert prepared.warnings == ["the secrets stage is left out: It needs a browser."]
+
+
+def test_a_stage_only_the_user_leaves_out_blocks_the_run_without_its_tool(
+    settings: Settings, manager: ToolManager, site_pipeline: str
+) -> None:
+    file = settings.pipelines_dir / "site.yaml"
+    file.write_text(_SITE.replace("optional: true", "optional: skip"), encoding="utf-8")
+    (settings.tools_dir / "subfinder").unlink()
+
+    prepared = prepare_pipeline(site_pipeline, "example.com", settings=settings, manager=manager)
+    by_hand = prepare_pipeline(site_pipeline, "example.com", settings=settings, manager=manager, skip=["subfinder"])
+
+    assert prepared.blocking == [("crawl", "subfinder", "not installed")] and prepared.warnings == []
+    assert by_hand.ready and _reads(by_hand) == {"live": "seed", "vulns": "live"}
 
 
 def test_an_optional_tool_the_registry_does_not_list_is_left_out_without_a_word(

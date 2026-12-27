@@ -9,7 +9,7 @@ A cross-platform CLI that installs, runs and chains security testing tools throu
 
 - Fourteen tools out of the box: subfinder, dnsx, httpx, katana, nuclei, naabu, rustscan, nmap, tlsx, urlfinder, ffuf, gowitness, gitleaks, trufflehog; more come as plugins
 - Release binaries for Windows, Linux and macOS on x64 and ARM64, pinned and checked against SHA-256 in `tools.lock`
-- Pipelines (built-in or YAML) with concurrent stages and a dry run
+- Pipelines (built-in or YAML) with concurrent stages and a dry run; `full-scan` runs all fourteen tools at once
 - Checks after each scan: TLS certificates, network owners and Shodan InternetDB, SPF/DMARC, CVE severity, VirusTotal reputation
 - Reports in JSON and HTML, diffs between runs, SARIF and CSV export, muting findings
 - Scheduled monitoring with cron or schtasks and alert exit codes
@@ -40,6 +40,7 @@ cyberfw status
 cyberfw run subfinder --target example.com
 cyberfw pipeline recon-to-vuln --target example.com
 cyberfw pipeline recon-to-vuln --plan                      # dry run, no scanning
+cyberfw pipeline full-scan --target example.com            # every tool, all ports
 cyberfw pipeline recon-to-vuln --target example.com --skip katana
 cyberfw pipeline recon-to-vuln --target example.com --severity critical,high --rate-limit 50
 cyberfw diff <old-run> <new-run>

@@ -297,7 +297,8 @@ def run_pipeline(
             relay.on_note(Note("warn", warning))
         if prepared.blocking and not force_start:
             raise PreflightError(prepared.blocking)
-        chosen = choose_wordlist(settings, wordlist, ffuf=ffuf, observer=relay)
+        fuzzes = any(node.tool == "ffuf" for node in prepared.nodes)
+        chosen = choose_wordlist(settings, wordlist, ffuf=fuzzes, observer=relay)
         run_session = open_session(settings.reports_dir, kind="pipeline", name=name, session=session, stream=True)
     except BaseException:
         manager.close()

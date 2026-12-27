@@ -37,7 +37,7 @@ contract: 1
 install: {repo: projectdiscovery/naabu, asset_patterns: ["naabu_*_linux_amd64.zip"]}
 command: ["-silent", "-json"]
 target: ["-host", "{target}"]
-list: ["-iL", "{input_file}"]
+list: ["-list", "{input_file}"]
 rate: ["-rate", "{rate}"]
 inputs: host
 target_prompt: "Target host, IP or URL"

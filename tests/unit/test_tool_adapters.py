@@ -11,7 +11,8 @@ import pytest
 
 from cyberfw.exceptions import ToolNotFoundError
 from cyberfw.manager.registry import ToolSpec
-from cyberfw.plugin import ParseError, ScanControls, ToolContext
+from cyberfw.pipeline.schemas import ToolRecord, validate_record
+from cyberfw.plugin import BaseTool, ParseError, ScanControls, ToolContext
 from cyberfw.tools import adapter_for
 from cyberfw.tools.targets import hostname_of
 
@@ -149,7 +150,26 @@ def test_ffuf_leaves_out_a_site_s_answer_to_everything() -> None:
 
     registry = load_registry(Path(__file__).resolve().parents[2] / "registry.yaml")
 
-    assert registry.require("ffuf").interactive_input == {"-timeout": "30", "-ac": ""}
+    assert registry.require("ffuf").interactive_input == {"-timeout": "30", "-ac": "", "-rate": "100"}
+
+
+def test_ffuf_says_how_many_words_it_lost() -> None:
+    """A server that turns connections away: the paths behind them are missing without a word."""
+    def progress(done: int, errors: int) -> str:
+        return f"\r\x1b[2K:: Progress: [{done}/1669] :: Job [1/1] :: 99 req/sec :: Duration: [0:00:16] :: Errors: {errors} ::"
+
+    adapter = _adapter("ffuf")
+    assert isinstance(adapter, BaseTool)
+    adapter.read_stderr(progress(40, 14) + progress(1669, 0) * 2)
+    assert adapter.notes == []
+    adapter.read_stderr(progress(40, 14))  # not the end yet
+    adapter.read_stderr("[WARN] Caught keyboard interrupt")
+    assert adapter.notes == []
+
+    adapter.read_stderr(progress(40, 14) + progress(1669, 1316) * 2)
+    adapter.read_stderr(progress(1669, 4))  # another site
+
+    assert adapter.notes == ["1,320 request(s) got no answer, so paths may be missing: try a lower --rate-limit"]
 
 
 def test_the_bundled_wordlist_asks_for_each_path_once() -> None:
@@ -445,6 +465,15 @@ class TestScanControls:
         )
         assert "-rate" in cmd and "30" in cmd
 
+    def test_a_rate_limit_outweighs_the_registry_s(self, tmp_path: Path) -> None:
+        """The last of two equal flags is the one ffuf takes."""
+        (tmp_path / "w.txt").write_text("admin\n", encoding="utf-8")
+        spec = ToolSpec(name="ffuf", repo="org/ffuf", interactive_input={"-rate": "100"})
+        ctx = ToolContext(target="https://x", extra_input=str(tmp_path / "w.txt"), controls=ScanControls(rate_limit=30))
+        cmd = adapter_for(spec, Path("ffuf")).build_cmd(ctx)
+
+        assert [value for flag, value in zip(cmd, cmd[1:], strict=False) if flag == "-rate"] == ["100", "30"]
+
     def test_a_passive_tool_ignores_the_controls(self) -> None:
         cmd = _adapter("subfinder").build_cmd(  # type: ignore[attr-defined]
             ToolContext(target="example.com", controls=ScanControls(rate_limit=10, severity="high", tags="cve"))
@@ -532,6 +561,39 @@ def test_rustscan_parses_multiple_ports_on_one_host() -> None:
 
     assert record.target == "192.0.2.10"
     assert record.ports_list == "22,80,443"
+
+
+def test_rustscan_scans_an_address_once_and_names_every_host_on_it() -> None:
+    """RustScan prints addresses; the names are what a site is found by."""
+    adapter = _adapter("rustscan")
+    upstream = [
+        ToolRecord(tool="seed", kind="host", target="https://example.com/"),
+        validate_record("dnsx", '{"host": "example.com", "a": ["192.0.2.1", "192.0.2.2"]}', 1),
+        validate_record("dnsx", '{"host": "www.example.com", "a": ["192.0.2.1"]}', 2),
+        validate_record("dnsx", '{"host": "mail-only.example.com", "mx": ["mx.example.com"]}', 3),
+        validate_record("dnsx", '{"host": "six.example.com", "aaaa": ["2001:db8::1"]}', 4),
+        validate_record("naabu", '{"host": "cdn.example.com", "ip": "192.0.2.3", "port": 443}', 1),
+    ]
+
+    assert adapter.inputs_from(upstream) == ["192.0.2.1", "six.example.com", "192.0.2.3"]  # type: ignore[attr-defined]
+    records = adapter.parse_output("192.0.2.1 -> [22,8443]\n\n192.0.2.9 -> [80]\n[!] a warning\n")  # type: ignore[attr-defined]
+
+    assert [(record.target, record.host, record.ip, record.ports_list) for record in records] == [
+        ("example.com", "example.com", "192.0.2.1", "22,8443"),
+        ("www.example.com", "www.example.com", "192.0.2.1", "22,8443"),
+        ("192.0.2.9", "192.0.2.9", "192.0.2.9", "80"),
+    ]
+    assert adapter.notes == ["1 line(s) of its output were not understood and left out"]  # type: ignore[attr-defined]
+
+
+def test_the_ports_rustscan_found_reach_the_next_stage_one_by_one() -> None:
+    found = validate_record("rustscan", '{"host": "a.example.com", "ports_list": "22, 443"}', 1)
+    six = validate_record("rustscan", '{"host": "2001:db8::1", "ports_list": "22"}', 2)
+
+    for name in ("nmap", "httpx", "nuclei", "tlsx", "ffuf"):
+        assert _adapter(name).inputs_from([found, six]) == [  # type: ignore[attr-defined]
+            "a.example.com:22", "a.example.com:443", "[2001:db8::1]:22",
+        ], name
 
 
 def test_rustscan_uses_supported_output_arguments() -> None:

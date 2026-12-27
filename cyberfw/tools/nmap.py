@@ -20,6 +20,7 @@ from defusedxml.ElementTree import fromstring
 
 from cyberfw.pipeline.schemas import NmapResult
 from cyberfw.plugin import BaseTool, ToolContext, ToolPlugin, ToolRecord
+from cyberfw.tools.leads import open_ports
 from cyberfw.tools.targets import hostname_of
 
 
@@ -30,6 +31,11 @@ class NmapTool(BaseTool):
     buffered = True
 
     target_prompt = "Target host[:port], IP or URL"
+
+    def inputs_from(self, records: list[ToolRecord], seed: str | None = None) -> list[str]:
+        """Each open port once: a process of its own takes half a minute or so, and names
+        that share an address share its services."""
+        return open_ports(records)
 
     @staticmethod
     def _split(target: str) -> tuple[str, str | None]:
@@ -56,7 +62,10 @@ class NmapTool(BaseTool):
         host, port = self._split(target)
         cmd = [str(self.binary), "-sV", "-Pn"]
         if port is not None:
-            cmd += ["-p", port]
+            # The port is known to be open and -sV connects to it anyway. A SYN scan, which
+            # nmap prefers when it may, sees no answer over loopback and some VPNs on
+            # Windows, and the service would be missing without a word.
+            cmd += ["-sT", "-p", port]
         cmd += [host, "-oX", "-", *self.static_flags()]
         return cmd
 

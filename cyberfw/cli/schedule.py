@@ -48,6 +48,10 @@ def schedule_cmd(
     ] = "low",
     ffuf: Annotated[bool, typer.Option("--ffuf", help="Include the Ffuf stage in the scheduled scan.")] = False,
     gowitness: Annotated[bool, typer.Option("--gowitness", help="Include the Gowitness stage.")] = False,
+    skip: Annotated[
+        list[str] | None,
+        typer.Option("--skip", help="Leave out a stage, by tool or stage name, as `pipeline --skip` does; repeatable."),
+    ] = None,
     wordlist: Annotated[str | None, typer.Option("--wordlist", "-w", help="Wordlist for the Ffuf stage.")] = None,
     no_mail: Annotated[bool, typer.Option("--no-mail", help="Skip the email-spoofing check.")] = False,
     no_intel: Annotated[bool, typer.Option("--no-intel", help="Skip CVE exploitation rating.")] = False,
@@ -87,6 +91,8 @@ def schedule_cmd(
         scan_args.append("--ffuf")
     if gowitness:
         scan_args.append("--gowitness")
+    for stage in skip or []:
+        scan_args += ["--skip", stage]
     if wordlist:
         scan_args += ["--wordlist", wordlist]
     for flag, on in (("--no-mail", no_mail), ("--no-intel", no_intel), ("--no-vt", no_vt)):

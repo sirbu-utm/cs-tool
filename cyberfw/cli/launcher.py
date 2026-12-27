@@ -490,7 +490,9 @@ def _interactive_pipeline() -> None:
     pipelines_dir = load_settings().pipelines_dir
     choices = available_pipelines(pipelines_dir)
     with completion.offering(_pipeline_options(choices, pipelines_dir)):
-        name = Prompt.ask("Pipeline", choices=choices, default=choices[0])
+        # The scan with everything in it takes the longest: it runs when it is asked for.
+        default = next((choice for choice in choices if choice != "full-scan"), choices[0])
+        name = Prompt.ask("Pipeline", choices=choices, default=default)
     target = Prompt.ask("Seed target (domain or URL)")
     include_ffuf = False
     gowitness: bool | None = None

@@ -343,7 +343,7 @@ def run_cmd(
 
 @app.command("pipeline")
 def pipeline_cmd(
-    name: Annotated[str, typer.Argument(help="Pipeline name: recon-to-vuln or a file from pipelines/<name>.yaml.")],
+    name: Annotated[str, typer.Argument(help="Pipeline name: recon-to-vuln, or a file from pipelines/<name>.yaml such as full-scan (every tool).")],
     target: Annotated[str | None, typer.Option("--target", "-t", help="Seed domain/URL for the first stage.")] = None,
     ffuf: Annotated[bool, typer.Option("--ffuf", help="Include the Ffuf node.")] = False,
     gowitness: Annotated[
@@ -361,7 +361,8 @@ def pipeline_cmd(
         typer.Option(
             "--skip",
             help="Leave out a stage the pipeline can do without, by tool or stage name; repeatable. "
-            "In recon-to-vuln: dnsx, urlfinder, katana (and with it trufflehog), tlsx, trufflehog, leads.",
+            "In recon-to-vuln: dnsx, urlfinder, katana (and with it trufflehog), tlsx, trufflehog, leads. "
+            "In full-scan: anything but subfinder, httpx and nuclei.",
         ),
     ] = None,
     wordlist: Annotated[str | None, typer.Option("--wordlist", "-w", help="Wordlist for the Ffuf stage (required with --ffuf).")] = None,

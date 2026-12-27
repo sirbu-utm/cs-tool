@@ -22,6 +22,9 @@ __all__ = ["build_recon_to_vuln", "build", "available_pipelines", "PIPELINES"]
 
 LOG = get_logger("pipelines")
 
+#: The options that add a stage, and its tool: nothing to ignore when a file has it anyway.
+_ADDS = {"include_ffuf": "ffuf", "include_gowitness": "gowitness"}
+
 PIPELINES: dict[str, Callable[[ReconToVulnOptions | None], list[Node]]] = {
     "recon-to-vuln": build_recon_to_vuln,
 }
@@ -56,7 +59,9 @@ def build(name: str, *, pipelines_dir: Path | None = None, **options: object) ->
     if path is None:
         known = ", ".join(available_pipelines(pipelines_dir))
         raise RegistryError(f"Unknown pipeline {name!r}. Known: {known}")
-    ignored = sorted(key for key, value in options.items() if value)
+    nodes = load_pipeline_file(path)
+    tools = {node.tool for node in nodes}
+    ignored = sorted(key for key, value in options.items() if value and _ADDS.get(key) not in tools)
     if ignored:
         LOG.warning(
             "pipeline %s is defined in %s and takes no options; ignoring %s",
@@ -64,7 +69,7 @@ def build(name: str, *, pipelines_dir: Path | None = None, **options: object) ->
             path.name,
             ", ".join(ignored),
         )
-    return load_pipeline_file(path)
+    return nodes
 
 
 def builder_options_from(options: dict[str, object]) -> ReconToVulnOptions | None:

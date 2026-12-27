@@ -6,6 +6,42 @@ the section gets a number and a date, and a GitHub release publishes it to PyPI.
 
 ## [Unreleased]
 
+### Added
+- `full-scan`, a pipeline of all fourteen tools: subdomains, DNS and web archives, the
+  common ports with naabu and all 65,535 with rustscan, services, sites, a crawl, TLS,
+  hidden paths with ffuf, screenshots, vulnerabilities, and leaked keys with trufflehog and
+  gitleaks. It does not start when a tool is missing, so it is never quietly less than full;
+  `--skip` leaves a stage out.
+- `optional: skip` in a YAML pipeline: a stage that only `--skip` leaves out.
+- gitleaks can follow katana in a pipeline: it reads the pages and scripts katana downloaded,
+  and a finding names the page's address and the line in it.
+- `--no-gowitness` leaves the screenshots out of a YAML pipeline too, and `--ffuf` and
+  `--gowitness` no longer warn about one that has the stage anyway.
+- `cyberfw schedule --skip <tool or stage>`, passed on to the scan as `pipeline --skip`.
+
+### Changed
+- ffuf sends at most 100 requests per second to a site. It had no limit, and a small server
+  turned away up to a fifth of the requests, with the paths behind them missing. The console
+  and the report now say when requests got no answer. `--rate-limit` still decides.
+- In a pipeline rustscan scans an address once and lists its ports under every name dnsx or
+  naabu knows for it. RustScan prints addresses alone, so the names were lost.
+- A port that several names of one address share goes to nmap, and to nuclei when no site is
+  on it, once. The report shows the service under each of the names.
+- An `optional` gowitness stage is left out with a warning when there is no browser; it
+  stopped the run.
+
+### Fixed
+- naabu failed whenever it read another stage or a `--list`: it was given the hosts with
+  `-iL`, a flag it does not have.
+- nmap lost the services of a port it was sent to when its SYN scan got no answer, as over
+  loopback on Windows. It connects to the port now (`-sT`), as `-sV` does anyway.
+- A stage after rustscan got the host without its ports: nmap, httpx and nuclei now get each
+  open port. tlsx did already.
+- httpx no longer lists a site twice, as `https://a` and `https://a:443`, when it reads both
+  the names and their open ports.
+- An archived address the crawl had seen on port 443 or 80 counted as one to look up again.
+- `--plan` cut the stage numbers from 10 up and the tool states in a narrow terminal.
+
 ## [2.1.0] — 2026-12-27
 
 ### Added

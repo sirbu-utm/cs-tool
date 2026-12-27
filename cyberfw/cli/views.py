@@ -247,16 +247,23 @@ def _plan_view(plan: Plan) -> HudFrame:
     """A dry-run picture of a pipeline: each stage, what it consumes, the state
     of its tool and any per-stage options, then the pre-flight verdict."""
     table = hud_table()
-    table.add_column("#", style="muted", justify="right", no_wrap=True)
-    table.add_column("tool", style="tool", no_wrap=True)
-    table.add_column("stage", no_wrap=True)
-    table.add_column("consumes", style="muted", no_wrap=True)
-    table.add_column("state", no_wrap=True)
-    table.add_column("options", style="muted", overflow="fold", ratio=1)
+    # What a stage reads wraps in a narrow terminal; the rest is short and stays whole.
+    def longest(values: list[str]) -> int:
+        return max(map(len, values), default=0)
+
+    table.add_column("#", style="muted", justify="right", no_wrap=True, min_width=len(str(len(plan.stages))))
+    table.add_column("tool", style="tool", no_wrap=True, min_width=longest([stage.tool for stage in plan.stages]))
+    table.add_column("stage", no_wrap=True, min_width=longest([stage.stage for stage in plan.stages]))
+    table.add_column("consumes", style="muted")
+    table.add_column("state", no_wrap=True, min_width=longest([f"■ {stage.state}" for stage in plan.stages]))
+    with_options = any(stage.options for stage in plan.stages)
+    if with_options:
+        table.add_column("options", style="muted", overflow="fold", min_width=len("options"), ratio=1)
     for stage in plan.stages:
+        options = ["  ".join(f"{key}={value}" for key, value in stage.options)] if with_options else []
         table.add_row(
             str(stage.index), stage.tool, stage.stage, stage.consumes, pip_word(stage.state, state_style(stage.state)),
-            "  ".join(f"{key}={value}" for key, value in stage.options),
+            *options,
         )
     verdict = (
         Text(f"{len(plan.blocking)} stage(s) cannot run as-is — --force-start runs the rest", style="warn")

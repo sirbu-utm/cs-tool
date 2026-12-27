@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from urllib.parse import urlsplit
 
-from cyberfw.pipeline.schemas import HttpxResult, TlsxResult
+from cyberfw.pipeline.schemas import HttpxResult, TlsxResult, targets_of
 from cyberfw.plugin import BaseTool, ToolContext, ToolPlugin, ToolRecord
 
 
@@ -23,14 +23,11 @@ class TlsxTool(BaseTool):
         return "-list"
 
     def inputs_from(self, records: list[ToolRecord], seed: str | None = None) -> list[str]:
-        targets: list[str] = []
-        for record in records:
-            ports = str(getattr(record, "ports_list", "") or "")
-            if ports:  # RustScan prints a host with all its ports
-                targets += [f"{record.target}:{port.strip()}" for port in ports.split(",") if port.strip()]
-            elif not (isinstance(record, HttpxResult) and record.target.startswith("http://")):
-                targets.append(record.target)
-        return targets
+        return [
+            target for record in records
+            if not (isinstance(record, HttpxResult) and record.target.startswith("http://"))
+            for target in targets_of(record)
+        ]
 
     def prepare_inputs(self, inputs: list[str]) -> list[str]:
         return [_address(target) for target in inputs]

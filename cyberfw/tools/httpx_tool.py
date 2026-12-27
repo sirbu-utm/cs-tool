@@ -12,7 +12,7 @@ from pathlib import Path
 
 from cyberfw.pipeline.schemas import HttpxResult, KatanaResult, TlsxResult, UrlfinderResult
 from cyberfw.plugin import BaseTool, ToolContext, ToolPlugin, ToolRecord, ToolSpec
-from cyberfw.tools.leads import named_hosts, old_addresses
+from cyberfw.tools.leads import first_look, named_hosts, old_addresses
 
 
 class HttpxTool(BaseTool):
@@ -29,7 +29,7 @@ class HttpxTool(BaseTool):
         looked = any(isinstance(record, (HttpxResult, KatanaResult, TlsxResult)) for record in records)
         remembered = any(isinstance(record, UrlfinderResult) for record in records)
         if not looked and not (remembered and len({record.tool for record in records}) > 1):
-            return super().inputs_from(records, seed)  # the first look at them
+            return first_look(records)
         old = old_addresses(records)
         self._old = set(old)
         return [*(host.name for host in named_hosts(records, seed or "")), *old]

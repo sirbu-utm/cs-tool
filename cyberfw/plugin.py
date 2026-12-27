@@ -33,7 +33,7 @@ from typing import ClassVar
 
 from cyberfw.exceptions import ParseError
 from cyberfw.manager.registry import ToolSpec
-from cyberfw.pipeline.schemas import Finding, ToolRecord, validate_record
+from cyberfw.pipeline.schemas import Finding, ToolRecord, targets_of, validate_record
 
 __all__ = [
     "CONTRACT",
@@ -196,12 +196,15 @@ class BaseTool(ABC):
     def inputs_from(self, records: list[ToolRecord], seed: str | None = None) -> list[str]:
         """The targets this tool takes from the records of the stages it reads.
 
-        Every record's ``target`` by default, but for the old addresses httpx looked up:
-        those are pages, not sites. For a tool that wants something else of the records:
+        Every record's ``target`` by default — each open port of a host RustScan printed on
+        one line — but for the old addresses httpx looked up: those are pages, not sites.
+        For a tool that wants something else of the records:
         tlsx the hosts that answer over TLS, trufflehog the files katana saved. ``seed``
         is the target of the whole pipeline. The engine drops what is out of scope.
         """
-        return [record.target for record in records if not getattr(record, "archived", False)]
+        return [
+            target for record in records if not getattr(record, "archived", False) for target in targets_of(record)
+        ]
 
     #: Seconds to wait before a :meth:`follow_up` run.
     follow_up_pause: float = 0.0

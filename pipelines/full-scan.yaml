@@ -1,0 +1,82 @@
+# full-scan — every tool cyberfw ships, in one pipeline.
+#
+# subfinder and urlfinder list the names of the domain, from passive sources and from web
+# archives, and dnsx resolves them. naabu tries the 1000 most common ports of every name,
+# then rustscan all 65535 of every address, and nmap says what listens on the open ones.
+# httpx looks for a site behind each name and port, katana crawls the sites, tlsx lists the
+# TLS versions and ciphers each port accepts. httpx then tries what all of them led to
+# (`leads`: hosts and old addresses nobody had listed). On the sites of both rounds ffuf
+# looks for hidden paths, gowitness takes screenshots and nuclei checks for
+# vulnerabilities, on the open ports with no site too. trufflehog and gitleaks look for
+# keys in the pages and scripts katana downloaded.
+#
+#   cyberfw pipeline full-scan --target example.com
+#
+# Every tool has to be there: when one is missing the run does not start and says which
+# (`cyberfw init` installs them). To leave a stage out, name its tool:
+#
+#   cyberfw pipeline full-scan --target example.com --skip rustscan --skip ffuf
+#
+# It is loud and long: port scans, a crawl and thousands of requests per site. Scan only
+# what you own or may test. ffuf reads the bundled wordlists/common.txt unless --wordlist
+# names another list. The format is described in ports-to-vuln.yaml and
+# cyberfw/pipelines/loader.py.
+description: Every tool in one run, from subdomains and all ports to vulnerabilities, hidden paths and leaked keys
+nodes:
+  - tool: subfinder
+    stage: subdomains
+  - tool: urlfinder
+    stage: archive
+    input_from: seed
+    optional: skip
+  - tool: dnsx
+    stage: dns
+    input_from: [seed, subdomains, archive]
+    optional: skip
+  - tool: naabu
+    stage: ports
+    input_from: [seed, subdomains, dns]
+    optional: skip
+  # Reads `ports` for the addresses, and so that two scanners do not hit one host at once.
+  - tool: rustscan
+    stage: all_ports
+    input_from: [seed, dns, ports]
+    optional: skip
+  - tool: nmap
+    stage: services
+    input_from: [ports, all_ports]
+    optional: skip
+  - tool: httpx
+    stage: live_http
+    input_from: [seed, subdomains, dns, ports, all_ports]
+  - tool: katana
+    stage: crawl
+    input_from: live_http
+    optional: skip
+  - tool: tlsx
+    stage: tls
+    input_from: [live_http, ports, all_ports]
+    optional: skip
+  - tool: httpx
+    stage: leads
+    input_from: [live_http, dns, archive, crawl, tls]
+    optional: skip
+  - tool: ffuf
+    stage: fuzz
+    input_from: [live_http, leads]
+    optional: skip
+  - tool: gowitness
+    stage: screenshots
+    input_from: [live_http, leads]
+    optional: skip
+  - tool: nuclei
+    stage: vulns
+    input_from: [live_http, crawl, leads, ports, all_ports]
+  - tool: trufflehog
+    stage: secrets
+    input_from: crawl
+    optional: skip
+  - tool: gitleaks
+    stage: leaks
+    input_from: crawl
+    optional: skip

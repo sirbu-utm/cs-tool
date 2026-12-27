@@ -76,6 +76,21 @@ def test_an_address_several_hosts_share_says_nothing_about_which_one_it_is() -> 
     assert "vps1.hoster.example" in hosts and not hosts["a.example.com"].ports
 
 
+def test_a_service_is_told_of_every_name_that_has_the_port_open() -> None:
+    """nmap looks at a port of an address once, under one of the names."""
+    hosts = _by_name(
+        _rec("naabu", {"host": "a.example.com", "ip": "192.0.2.1", "port": 22}),
+        _rec("rustscan", {"host": "b.example.com", "ip": "192.0.2.1", "ports_list": "22"}),
+        _rec("naabu", {"host": "c.example.com", "ip": "192.0.2.1", "port": 443}),
+        _rec("naabu", {"host": "d.example.com", "ip": "192.0.2.9", "port": 22}),
+        _ssh("a.example.com", "192.0.2.1", product="OpenSSH"),
+    )
+
+    assert [hosts[f"{name}.example.com"].ports[22, "tcp"].product for name in "abd"] == ["OpenSSH", "OpenSSH", ""]
+    assert list(hosts["c.example.com"].ports) == [(443, "tcp")]
+    assert hosts["b.example.com"].addresses == ["192.0.2.1"]
+
+
 def test_a_name_nobody_looked_at_is_known_by_name_only() -> None:
     hosts = _by_name(
         _rec("subfinder", {"host": "old.example.com", "source": "crtsh"}),

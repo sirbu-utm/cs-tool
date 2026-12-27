@@ -16,6 +16,7 @@ import subprocess
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 from rich.console import Console
@@ -2443,8 +2444,89 @@ class TestPipelinePlan:
         assert res.exit_code == 0, res.stdout
         assert "critical,high" in res.stdout
 
+    def test_a_long_plan_keeps_its_numbers_and_states_in_a_narrow_terminal(self, tmp_path: Path) -> None:
+        nodes = "".join(f"  - {{tool: httpx, stage: a_long_stage_name_{n}, input_from: seed}}\n" for n in range(10, 22))
+        TestYamlPipelines._write_pipeline(tmp_path, "long", f"nodes:\n{nodes}  - tool: nuclei\n    stage: vulns\n"
+                                          f"    input_from: [{', '.join(f'a_long_stage_name_{n}' for n in range(10, 22))}]\n")
+
+        res = runner.invoke(app, ["pipeline", "long", "--plan"], env={"COLUMNS": "80"})
+
+        assert res.exit_code == 0, res.stdout
+        assert "…" not in res.stdout and res.stdout.count("ready") == 14  # each stage, and the verdict
+        assert re.search(r"\b13\s+nuclei\b", res.stdout)
+
     def test_plan_on_an_unknown_pipeline_is_a_usage_error(self) -> None:
         assert runner.invoke(app, ["pipeline", "nope", "--plan"]).exit_code == 2
+
+
+class TestFullScan:
+    """The pipeline with every tool in it, as the command line, the launcher and the scheduler take it."""
+
+    #: The tools the tests' registry does not have.
+    _ABSENT: ClassVar[list[str]] = [
+        part for tool in ("dnsx", "urlfinder", "naabu", "rustscan", "katana", "tlsx", "gowitness") for part in ("--skip", tool)
+    ]
+
+    @pytest.fixture(autouse=True)
+    def _shipped(self, tmp_path: Path) -> None:
+        shipped = Path(__file__).resolve().parents[2] / "pipelines" / "full-scan.yaml"
+        TestYamlPipelines._write_pipeline(tmp_path, "full-scan", shipped.read_text(encoding="utf-8"))
+
+    def test_it_runs_without_what_is_skipped(self, tmp_path: Path) -> None:
+        (tmp_path / "wordlists").mkdir()
+        (tmp_path / "wordlists" / "common.txt").write_text("admin", encoding="utf-8")
+
+        result = runner.invoke(
+            app, ["pipeline", "full-scan", "-t", "example.com", "--session", "full", "--report", *self._ABSENT]
+        )
+
+        assert result.exit_code == 0, result.stdout
+        document = json.loads((tmp_path / "reports" / "full" / "report.json").read_text(encoding="utf-8"))
+        assert document["run"]["pipeline"] == "full-scan"
+        assert [stage["stage"] for stage in document["stages"]] == ["subdomains", "live_http", "leads", "fuzz", "vulns"]
+
+    def test_a_stage_can_be_skipped_but_not_one_it_needs(self) -> None:
+        skipped = runner.invoke(app, ["pipeline", "full-scan", "--plan", "--skip", "leads", *self._ABSENT])
+        needed = runner.invoke(app, ["pipeline", "full-scan", "--plan", "--skip", "nuclei"])
+
+        assert skipped.exit_code == 0 and "leads" not in skipped.stdout
+        assert needed.exit_code == 2 and "cannot skip 'nuclei'" in needed.stdout
+
+    def test_a_missing_tool_stops_it_before_it_starts(self, tmp_path: Path) -> None:
+        (tmp_path / "tools_bin" / "ffuf").unlink()
+
+        result = runner.invoke(app, ["pipeline", "full-scan", "-t", "example.com", *self._ABSENT])
+
+        assert result.exit_code == 2
+        assert "ffuf (fuzz): not installed" in result.stdout and "cyberfw init" in result.stdout
+
+    def test_the_launcher_offers_it_but_enter_picks_another(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        asked: dict[str, object] = {}
+
+        def ask(prompt: str, *_a: object, **options: object) -> str:
+            if prompt == "Pipeline":
+                asked.update(options)
+                return "full-scan"
+            return "example.com"
+
+        monkeypatch.setattr(cli.Prompt, "ask", ask)
+        monkeypatch.setattr(cli.Confirm, "ask", lambda *_a, **_k: pytest.fail("its stages are all on"))
+        ran: list[str] = []
+        patch_cli(monkeypatch, "pipeline_cmd", lambda name, **_kw: ran.append(name))
+        cli._interactive_pipeline()
+
+        assert asked["choices"] == ["full-scan", "recon-to-vuln"] and asked["default"] == "recon-to-vuln"
+        assert ran == ["full-scan"]
+
+    @pytest.mark.parametrize("posix", [True, False], ids=["cron", "schtasks"])
+    def test_a_scheduled_one_leaves_out_the_same_stages(self, monkeypatch: pytest.MonkeyPatch, posix: bool) -> None:
+        TestScheduleCommand._posix(monkeypatch, yes=posix)
+
+        res = runner.invoke(app, ["schedule", "full-scan", "-t", "example.com", "--skip", "rustscan", "--skip", "ffuf"])
+
+        assert res.exit_code == 0, res.stdout
+        assert "pipeline full-scan -t example.com" in " ".join(res.stdout.split())
+        assert "--skip rustscan --skip ffuf" in " ".join(res.stdout.split())
 
 
 class TestExportCommand:

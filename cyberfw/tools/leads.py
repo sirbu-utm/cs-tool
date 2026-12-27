@@ -4,6 +4,8 @@ An adapter turns targets into a command and output into records; which targets a
 its time follows from the records alone, whatever tool made them, and is worked out here.
 Every function reads typed records and returns addresses or names, with no request made.
 
+* :func:`first_look` — names and open ports to try for a site, each site once;
+* :func:`open_ports` — the open ports, each once however many names its address has;
 * :func:`sites` — the sites, their applications and the bare open ports, for a scanner
   that is too slow to be given every page;
 * :func:`old_addresses` — archived addresses that may still answer;
@@ -27,12 +29,14 @@ from cyberfw.pipeline.schemas import (
     TlsxResult,
     UrlfinderResult,
     as_mapping,
+    targets_of,
 )
 from cyberfw.plugin import ToolRecord
 from cyberfw.tools.targets import domain_of, hostname_of
 
 __all__ = [
-    "APPLICATIONS_PER_SITE", "OLD_LIMIT", "OLD_PER_HOST", "NamedHost", "applications", "named_hosts", "old_addresses", "sites",
+    "APPLICATIONS_PER_SITE", "OLD_LIMIT", "OLD_PER_HOST", "NamedHost", "applications", "first_look", "named_hosts",
+    "old_addresses", "open_ports", "sites",
 ]
 
 #: The most directories of one site scanned besides the site: each costs as much as it does.
@@ -44,6 +48,44 @@ OLD_PER_HOST = 50
 
 #: How many of the places a name was seen on are kept.
 _SEEN_ON = 5
+
+
+# -- names and open ports ------------------------------------------------------------
+#: The kinds of record a port scanner makes: one per port, or one per host with its ports.
+_PORT_KINDS = ("port", "scan")
+
+
+def first_look(records: Iterable[ToolRecord]) -> list[str]:
+    """What to try for a site: every name and every open port.
+
+    A name whose port 80 or 443 is known to be open is tried there, and not by name as
+    well: httpx would list one site twice, as ``https://a`` and ``https://a:443``, and
+    every later stage would scan it twice.
+    """
+    found = [(record.kind in _PORT_KINDS, target) for record in records for target in targets_of(record)]
+    ports = {target.lower() for is_port, target in found if is_port}
+
+    def tried_by_port(target: str) -> bool:
+        name = target.rpartition("://")[2].rstrip("/").lower()
+        return f"{name}:443" in ports or f"{name}:80" in ports
+
+    return [target for is_port, target in found if is_port or not tried_by_port(target)]
+
+
+def open_ports(records: Iterable[ToolRecord]) -> list[str]:
+    """The targets of the records, an open port once however many of the names share its
+    address: the same server answers there. It goes under the first of them."""
+    seen: set[tuple[str, str]] = set()
+    found: list[str] = []
+    for record in records:
+        address = str(getattr(record, "ip", "") or "") if record.kind in _PORT_KINDS else ""
+        for target in targets_of(record):
+            port = (address, target.rpartition(":")[2])
+            if address and port in seen:
+                continue
+            seen.add(port)
+            found.append(target)
+    return found
 
 
 # -- sites and their applications ----------------------------------------------------
@@ -105,12 +147,11 @@ def sites(records: Iterable[ToolRecord]) -> list[str]:
     applications in their directories, and the open ports with no site on them."""
     records = list(records)
     with_site = {_address(record.target) for record in records if isinstance(record, HttpxResult)}
-    found = [
-        record.target
-        for record in records
+    listed = open_ports(
+        record for record in records
         if not isinstance(record, KatanaResult) and not getattr(record, "archived", False)
-        and ("://" in record.target or _address(record.target) not in with_site)
-    ]
+    )
+    found = [target for target in listed if "://" in target or _address(target) not in with_site]
     if not found:  # a crawl alone
         found = ["/".join(record.target.split("/")[:3]) for record in records if isinstance(record, KatanaResult)]
     return [*found, *applications(records)]
@@ -141,10 +182,12 @@ def _promise(url: str) -> int:
 
 
 def _shape(url: str) -> tuple[str, str, tuple[str, ...]]:
-    """An address without what varies from page to page: the scheme, numbers, values."""
+    """An address without what varies from page to page: the scheme and its own port,
+    numbers, values."""
     parts = urlsplit(url)
     names = sorted({name for name, _ in parse_qsl(parts.query, keep_blank_values=True)})
-    return parts.netloc.lower(), re.sub(r"\d+", "0", parts.path.rstrip("/")), tuple(names)
+    site = re.sub(r":(?:80|443)$", "", parts.netloc.lower())
+    return site, re.sub(r"\d+", "0", parts.path.rstrip("/")), tuple(names)
 
 
 def old_addresses(records: Iterable[ToolRecord]) -> list[str]:
