@@ -14,7 +14,15 @@ import pytest
 from cyberfw import __version__
 from cyberfw.exceptions import ReportError
 from cyberfw.pipeline.engine import Node, NodeResult, PipelineResult
-from cyberfw.pipeline.schemas import NucleiResult, SubfinderResult, ToolRecord, validate_record
+from cyberfw.pipeline.schemas import (
+    NetworkInfo,
+    NmapResult,
+    NucleiResult,
+    SubfinderResult,
+    ToolRecord,
+    TrufflehogResult,
+    validate_record,
+)
 from cyberfw.report import generate_html_report, generate_json_report
 from cyberfw.report.html_report import generate_html_report as html_report_gen
 from cyberfw.report.json_report import generate_json_report as json_report_gen
@@ -551,3 +559,143 @@ class TestHtmlPage:
         section = self._section(self._page(tmp_path, self._one(secret)), "secrets")
         for shown in ("aws-key", "AWS key", "src/config.py", "12:5", "REDACTED", "4.12", "0123456789<", "Ann ann@example.com", "add config"):
             assert shown in section, shown
+
+
+class TestSiteSections:
+    """What the crawl, DNS, TLS, the archives, trufflehog and the network lookup add to the page."""
+
+    @staticmethod
+    def _result() -> PipelineResult:
+        site = "https://a.example.com"
+        records = [
+            _rec("subfinder", {"host": "a.example.com", "source": "crtsh"}),
+            _rec("subfinder", {"host": "mail.example.com", "source": "crtsh"}),
+            _rec("subfinder", {"host": "gone.example.com", "source": "crtsh"}),
+            _rec("dnsx", {"host": "a.example.com", "a": ["192.0.2.1"], "txt": ["<b>v=spf1</b>"], "ns": ["ns1.example.net"]}),
+            _rec("dnsx", {"host": "mail.example.com", "a": ["192.0.2.2"]}),
+            _rec("httpx", {"url": site, "status_code": 200, "a": ["192.0.2.1"]}),
+            _rec("urlfinder", {"url": f"{site}/old.php?id=1", "sources": ["waybackarchive"]}),
+            _rec("katana", {"request": {"endpoint": f"{site}/"}, "response": {
+                "status_code": 200, "headers": {"Content-Type": "text/html"},
+                "forms": [{"method": "post", "action": f"{site}/login", "parameters": ["user", "pass"]}],
+            }}),
+            _rec("katana", {"request": {"endpoint": f"{site}/api/v1", "tag": "js", "attribute": "regex", "source": f"{site}/app.js"},
+                            "response": {"status_code": 401}}),
+            _rec("tlsx", {"host": "a.example.com", "port": "443", "version_enum": ["tls10", "tls13"], "cipher_enum": [
+                {"version": "tls10", "ciphers": {"weak": ["WEAK_ONE"], "insecure": ["RC4_ONE"]}},
+            ]}),
+            TrufflehogResult(
+                tool="trufflehog", kind="secret", target=f"{site}/app.js", file_path=f"{site}/app.js", line="3", rule_id="Github",
+                description="GitHub hosts code. Tokens open it.", secret="REDACTED",
+                facts={"token_type": "PAT", "rotation_guide": "https://howtorotate.com/github"},
+            ),
+            NetworkInfo(
+                tool="network", kind="network", target="192.0.2.1", ip="192.0.2.1", asn="AS64500", owner="Example Net",
+                prefix="192.0.2.0/24", country="MD", in_shodan=True, ports=[22, 443], vulns=["CVE-2023-2", "odd<i>"],
+            ),
+        ]
+        nodes = [
+            NodeResult(node=Node(tool="subfinder", stage="subdomains"), count=3),
+            NodeResult(node=Node(tool="dnsx", stage="dns", input_from="subdomains"), count=2),
+            NodeResult(node=Node(tool="httpx", stage="live", input_from="subdomains", max_records=1), count=1, cut=4),
+            NodeResult(node=Node(tool="urlfinder", stage="archive", input_from="seed"), count=1, notes=["commoncrawl did not answer"]),
+            NodeResult(node=Node(tool="nuclei", stage="vulns", input_from=("live", "dns"))),
+        ]
+        return PipelineResult(nodes=nodes, records=records)
+
+    @pytest.fixture
+    def page(self, tmp_path: Path) -> str:
+        return TestHtmlPage._page(tmp_path, self._result(), RunInfo(seed="example.com"))
+
+    def test_the_opening_tells_the_alive_from_the_dead(self, page: str) -> None:
+        opening = page.split("</header>", 1)[0]
+        assert "1 of them answers over HTTP, 1 has an address but no site" in opening
+        assert "1 is known by name only" in opening and "the crawl reached 2 pages" in opening
+        assert 'What the sites serve seems to hold <a href="#secrets">1 key or password</a>.' in opening
+
+    def test_a_name_without_an_address_is_said_to_have_none(self, page: str) -> None:
+        names = TestHtmlPage._section(page, "hosts").split("Known by name only", 1)[1]
+        assert "gone.example.com" in names and "no address in DNS" in names and "mail.example.com" not in names
+
+    def test_a_host_shows_its_forms_scripts_archive_and_dns(self, page: str) -> None:
+        hosts = TestHtmlPage._section(page, "hosts")
+        assert "<h4>Forms</h4>" in hosts and "user, pass" in hosts and ">POST<" in hosts
+        named = hosts.split("Addresses named in scripts", 1)[1].split("</table>", 1)[0]
+        assert "/api/v1" in named and "/app.js" in named
+        assert "Addresses web archives remember (1)" in hosts and "/old.php?id=1" in hosts
+        assert "&lt;b&gt;v=spf1&lt;/b&gt;" in hosts and "ns1.example.net" in hosts
+
+    def test_a_leaked_key_is_named_with_how_to_revoke_it(self, page: str) -> None:
+        secrets = TestHtmlPage._section(page, "secrets")
+        assert "GitHub hosts code</td>" in secrets and "token type: PAT" in secrets
+        assert 'href="https://howtorotate.com/github"' in secrets and "never tries one" in secrets
+
+    def test_what_a_server_accepts_is_listed_with_the_old_in_red(self, page: str) -> None:
+        tls = TestHtmlPage._section(page, "certificates")
+        assert '<span class="bad">TLS 1.0</span>, TLS 1.3' in tls
+        assert '<span class="bad">RC4_ONE</span>' in tls and "WEAK_ONE" in tls
+
+    def test_shodan_s_cves_are_a_hint_and_not_a_finding(self, page: str) -> None:
+        networks = TestHtmlPage._section(page, "networks")
+        assert "Example Net (AS64500)" in networks and "a.example.com" in networks and "22, 443" in networks
+        assert 'href="https://nvd.nist.gov/vuln/detail/CVE-2023-2"' in networks and "odd&lt;i&gt;" in networks
+        assert "not as findings" in networks and '<section id="findings">' in page and "No problems were found" in page
+
+    def test_the_stage_table_says_what_was_read_cut_and_missed(self, page: str) -> None:
+        scan = TestHtmlPage._section(page, "scan")
+        assert "<td>live, dns</td>" in scan and "1 of 5" in scan and "commoncrawl did not answer" in scan
+        assert re.search(r"<td>archive</td><td>urlfinder</td><td>example.com</td>", scan)
+
+    def test_the_table_of_records_says_where_it_was_cut(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("cyberfw.report.html_report._MAX_RECORDS", 2)
+        records = TestHtmlPage._section(TestHtmlPage._page(tmp_path, self._result()), "records")
+        assert "Only the first 2 records are listed of subfinder (3)" in records
+        assert records.count('<tr data-tool="subfinder">') == 2 and records.count('<tr data-tool="dnsx">') == 2
+
+    def test_the_json_report_keeps_what_was_cut_and_missed(self, tmp_path: Path) -> None:
+        path = generate_json_report(self._result(), output_path=tmp_path / "r.json")
+        stages = {stage["stage"]: stage for stage in json.loads(path.read_text(encoding="utf-8"))["stages"]}
+        assert stages["live"]["cut"] == 4 and stages["archive"]["notes"] == ["commoncrawl did not answer"]
+        assert "cut" not in stages["dns"] and "notes" not in stages["dns"]
+
+
+class TestLeadsInTheReport:
+    @pytest.fixture
+    def page(self, tmp_path: Path) -> str:
+        site = "https://a.example.com"
+        records = [
+            _rec("httpx", {
+                "url": site, "status_code": 200, "favicon": "-2133341160", "http2": True,
+                "cpe": [{"product": "wordpress", "cpe": "cpe:2.3:a:wordpress:wordpress:5.8"}],
+                "wordpress": {"plugins": ["contact-form-7"], "themes": ["astra"]},
+            }),
+            _rec("httpx", {"url": f"{site}/old<b>.php", "status_code": 200, "title": "Old admin", "archived": True}),
+            _rec("katana", {"request": {"endpoint": site, "custom_fields": {"email": ["info@example.com"]}}, "error": "out of scope"}),
+            _rec("katana", {"request": {"endpoint": "https://social.example.net/us", "source": site}, "error": "out of scope"}),
+            NmapResult(
+                tool="nmap", kind="service", target="a.example.com:21", host="a.example.com", port=21, service="ftp",
+                scripts={"vulners": "\tCVE-2011-2523\t9.8\thttps://vulners.com/cve/CVE-2011-2523\t*EXPLOIT*\n"},
+            ),
+        ]
+        return TestHtmlPage._page(tmp_path, PipelineResult(records=records), RunInfo(seed="example.com"))
+
+    def test_an_old_address_that_answers_is_pointed_out(self, page: str) -> None:
+        assert "1 old address from web archives still answers" in page.split("</header>", 1)[0]
+        hosts = TestHtmlPage._section(page, "hosts")
+        recovered = hosts.split("Old addresses that still answer (1)", 1)[1].split("</table>", 1)[0]
+        assert "Old admin" in recovered and "/old&lt;b&gt;.php" in recovered
+        assert "Old admin" not in hosts.split("<h4>Web pages</h4>", 1)[1].split("</table>", 1)[0]
+
+    def test_a_host_shows_its_product_and_what_it_links_to(self, page: str) -> None:
+        hosts = TestHtmlPage._section(page, "hosts")
+        assert "HTTP/2" in hosts and "cpe:2.3:a:wordpress:wordpress:5.8" in hosts
+        assert "contact-form-7 (plugin), astra (theme)" in hosts
+        assert "https://www.shodan.io/search?query=http.favicon.hash%3A-2133341160" in hosts
+        assert "Other hosts its pages link to (1)" in hosts and "social.example.net" in hosts
+
+    def test_known_cves_of_a_version_come_with_a_caution(self, page: str) -> None:
+        hosts = TestHtmlPage._section(page, "hosts")
+        assert "nvd.nist.gov/vuln/detail/CVE-2011-2523" in hosts and "(9.8, exploit)" in hosts and "check before acting" in hosts
+
+    def test_published_email_addresses_are_listed_together(self, page: str) -> None:
+        assert "info@example.com" in TestHtmlPage._section(page, "email")

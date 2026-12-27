@@ -194,7 +194,9 @@ def _items(record: dict[str, Any]) -> list[tuple[tuple[str, str], _Item]]:
     if kind == "http":
         url = str(record.get("url") or target)
         status = record.get("status_code")
-        out = [(("web", _url_key(url)), _Item("web", tool, url, detail=f"HTTP {status}", state=status))]
+        # Which old addresses are opened hangs on what the archives answered that day.
+        old = bool(record.get("archived"))
+        out = [(("web", _url_key(url)), _Item("web", tool, url, detail=f"HTTP {status}", state=status, tracked=not old))]
         tls = record.get("tls")
         if isinstance(tls, dict) and tls.get("not_after"):
             host = str(tls.get("host") or hostname_of(url)).lower()

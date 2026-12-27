@@ -309,3 +309,13 @@ def test_a_host_scanning_pipeline_still_matches_one_host_however_it_is_written(t
 
     assert diff.find_baseline(tmp_path, seed="example.com.", pipeline="ports-to-vuln", before=now,
                               root_tool="naabu") == ports
+
+
+def test_old_addresses_are_not_news_when_an_archive_was_down() -> None:
+    def run(*urls: str) -> dict[str, object]:
+        records = [{"tool": "httpx", "kind": "http", "url": "https://a.example.com", "target": "https://a.example.com", "status_code": 200}]
+        records += [{"tool": "httpx", "kind": "http", "url": u, "target": u, "status_code": 200, "archived": True} for u in urls]
+        return {"stages": [{"tool": "httpx", "stage": "live_http", "ok": True}], "records": records}
+
+    assert diff.compare(run("https://a.example.com/old.php"), run()).changes == []
+    assert diff.compare(run(), run("https://a.example.com/old.php")).changes == []

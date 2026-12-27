@@ -325,6 +325,8 @@ class _HostNode:
     vulns: list[tuple[str, str]] = None  # type: ignore[assignment]
     fuzz: int = 0
     shots: int = 0
+    pages: int = 0
+    secrets: int = 0
     touched: float = 0.0
 
     def __post_init__(self) -> None:
@@ -402,6 +404,9 @@ class TopologyView:
             self._fold(record)
 
     def _fold(self, record: ToolRecord) -> None:
+        # Thousands of old addresses, on hosts that may be gone; and what pages mention.
+        if record.kind in ("archive", "link", "contact") or getattr(record, "archived", False):
+            return
         node = self._node_for(record)
         if node is None:
             return
@@ -428,6 +433,10 @@ class TopologyView:
             node.fuzz += 1
         elif kind == "screenshot":
             node.shots += 1
+        elif kind == "page":
+            node.pages += 1
+        elif kind == "secret":
+            node.secrets += 1
         node.touched = self._clock()
 
     def _node_for(self, record: ToolRecord) -> _HostNode | None:
@@ -523,6 +532,10 @@ class TopologyView:
         extra = len(node.vulns) - _MAX_VULNS_PER_HOST
         if extra > 0:
             branch.add(Text(f"▲ +{extra} more finding(s)", style="err"))
+        if node.secrets:
+            branch.add(Text.assemble(("▲ ", "err"), (f"{node.secrets} key(s) or password(s) in its files", "err")))
+        if node.pages:
+            branch.add(Text.assemble(("pages ", "muted"), (str(node.pages), "info")))
         if node.fuzz:
             branch.add(Text.assemble(("fuzz ", "muted"), (str(node.fuzz), "info")))
         if node.shots:

@@ -30,8 +30,18 @@ from urllib.parse import quote
 from cyberfw.exceptions import ReportError
 from cyberfw.logging import get_logger
 from cyberfw.pipeline.engine import SEED, NodeResult, PipelineResult, stage_sources
-from cyberfw.pipeline.schemas import CveIntel, MailSecurity, ToolRecord, as_int, as_mapping
-from cyberfw.posture.tls import SOON_DAYS, URGENT_DAYS, Cert, certificates
+from cyberfw.pipeline.schemas import (
+    CveIntel,
+    KatanaResult,
+    MailSecurity,
+    NetworkInfo,
+    TlsxResult,
+    ToolRecord,
+    TrufflehogResult,
+    as_int,
+    as_mapping,
+)
+from cyberfw.posture.tls import SOON_DAYS, URGENT_DAYS, Cert, certificates, version_name
 from cyberfw.report.diff import REAL, RunDiff
 from cyberfw.report.hosts import SEVERITIES, Host, Port, collect_hosts, printed, severity_of, texts
 from cyberfw.report.html_page import PAGE
@@ -54,6 +64,13 @@ _MAX_SHOTS = 300
 _MAX_CHANGES = 300
 _MAX_FIX_FIRST = 10
 _MAX_REQUESTS = 200
+#: Crawled pages and archived addresses listed per host, CVEs per address, and records of
+#: one tool in the table of all records.
+_MAX_PAGES = 300
+_MAX_ARCHIVED = 300
+_MAX_CVES = 15
+_MAX_PORT_CVES = 8
+_MAX_RECORDS = 2000
 #: Request and response pairs shown per finding, and characters of each response.
 _MAX_EVIDENCE = 20
 _MAX_RESPONSE = 4000
@@ -108,6 +125,8 @@ class _Report:
     secrets: list[ToolRecord]
     certs: list[Cert]
     mail: list[MailSecurity]
+    networks: list[NetworkInfo]
+    tls: list[TlsxResult]
     #: Tools whose stage completed: only those can vouch for "nothing found".
     ran: set[str]
 
@@ -135,6 +154,8 @@ def _render_page(result: PipelineResult, run: RunInfo, changes: RunDiff | None =
         secrets=[r for r in secrets if _muted(r) is None],
         certs=certificates(records),
         mail=[r for r in records if isinstance(r, MailSecurity)],
+        networks=[r for r in records if isinstance(r, NetworkInfo)],
+        tls=[r for r in records if isinstance(r, TlsxResult)],
         ran={nr.node.tool for nr in result.nodes if nr.ok},
     )
     sections = [
@@ -142,11 +163,12 @@ def _render_page(result: PipelineResult, run: RunInfo, changes: RunDiff | None =
         for anchor, title, body in (
             ("changes", "Changes since the last scan", _changes_section(changes)),
             ("findings", "Findings", _findings_section(report)),
-            ("secrets", "Secrets in files", _secrets_section(report.secrets)),
+            ("secrets", "Keys and passwords", _secrets_section(report.secrets)),
             ("hosts", "Hosts", _hosts_section(report)),
             ("observations", "Observations", _observations_section(report.observations)),
-            ("certificates", "Certificates", _certificates_section(report.certs, report.now)),
-            ("email", "Email", _mail_section(report.mail)),
+            ("certificates", "Certificates and TLS", _certificates_section(report.certs, report.now) + _tls_section(report.tls)),
+            ("networks", "Networks", _networks_section(report)),
+            ("email", "Email", _mail_section(report.mail) + _contacts(report.hosts)),
             ("reputation", "Reputation", _reputation_section(records)),
             ("screenshots", "Screenshots", _screenshots_section(records)),
             ("muted", "Muted findings", _muted_section(report.muted)),
@@ -240,11 +262,18 @@ def _summary_hosts(report: _Report) -> str:
     answering = sum(1 for host in hosts if host.pages)
     ports = sum(len(host.ports) for host in hosts)
     silent = sum(1 for host in hosts if host.name_only)
+    siteless = sum(1 for host in hosts if host.resolves and not host.pages)
+    pages = sum(len(host.crawled) for host in hosts)
+    recovered = sum(len(host.recovered) for host in hosts)
     text = f'The scan found <a href="#hosts">{_n(len(hosts), "host")}</a>'
     of_them = "it" if len(hosts) == 1 else f"{answering:,} of them"
     facts = [
         f"{of_them} {'answers' if answering == 1 else 'answer'} over HTTP" if answering else "",
+        f"{siteless:,} {'has' if siteless == 1 else 'have'} an address but no site" if siteless else "",
         f"{_n(ports, 'port')} {'is' if ports == 1 else 'are'} open" if ports else "",
+        f"the crawl reached {_n(pages, 'page')}" if pages else "",
+        f"{recovered:,} old {'address' if recovered == 1 else 'addresses'} from web archives still "
+        f"{'answers' if recovered == 1 else 'answer'}" if recovered else "",
         f"{silent:,} {'is' if silent == 1 else 'are'} known by name only" if silent else "",
     ]
     listed = _and(fact for fact in facts if fact)
@@ -263,11 +292,16 @@ def _summary_checks(report: _Report) -> list[str]:
         if part
     )
     forged = _and(_e(posture.domain) for posture in report.mail if posture.verdict != "protected")
-    secrets = len(report.secrets)
+    on_sites = sum(1 for record in report.secrets if _served(record))
+    secrets = len(report.secrets) - on_sites
     return [
         f'<a href="#certificates">{running_out[0].upper()}{running_out[1:]}</a>.' if running_out else "",
         f'<a href="#email">Mail can be forged</a> in the name of {forged}.' if forged else "",
         f'gitleaks found <a href="#secrets">{_n(secrets, "secret")}</a> in the files.' if secrets else "",
+        (
+            f'What the sites serve seems to hold <a href="#secrets">{_n(on_sites, "key")} or '
+            f'password{"" if on_sites == 1 else "s"}</a>.'
+        ) if on_sites else "",
     ]
 
 
@@ -569,9 +603,33 @@ def _muted_section(records: list[ToolRecord]) -> str:
     )
 
 
+def _served(record: ToolRecord) -> bool:
+    """True for a secret in a file a site serves, not in one on this computer."""
+    return record.target.startswith(("http://", "https://"))
+
+
+def _about_key(record: ToolRecord) -> str:
+    """What trufflehog read out of the key itself, and how to revoke it."""
+    facts = dict(as_mapping(getattr(record, "facts", None)))
+    guide = str(facts.pop("rotation_guide", "") or "")
+    known = _e("; ".join(f"{str(name).replace('_', ' ')}: {_flat(value)}" for name, value in facts.items()))
+    return "<br>".join(part for part in (known, _link(guide, "How to revoke it") if guide else "") if part)
+
+
 def _secrets_section(records: list[ToolRecord]) -> str:
     if not records:
         return ""
+    served = any(_served(record) for record in records)
+    hint = (
+        "<p>trufflehog knows a key by its shape. cyberfw never tries one, so a key listed here may be a sample "
+        "or already revoked.</p>"
+        if served
+        else ""
+    )
+    return hint + _secrets_table(records)
+
+
+def _secrets_table(records: list[ToolRecord]) -> str:
     rows = []
     for record in records[:_MAX_ENTRIES]:
         data = printed(record)
@@ -581,8 +639,8 @@ def _secrets_section(records: list[ToolRecord]) -> str:
         author = " ".join(str(v) for v in (getattr(record, "author", ""), data.get("Email")) if v)
         rows.append([
             _e(str(getattr(record, "rule_id", "") or "secret")),
-            _e(str(getattr(record, "description", "") or "")),
-            _mono(record.target),
+            _e(_clip(str(getattr(record, "description", "") or "").partition(". ")[0], 120)),
+            _link(record.target) if _served(record) else _mono(record.target),
             _e(f"{line}:{column}" if line and column else line),
             _mono(str(data.get("Match") or getattr(record, "secret", "") or "")),
             _e(f"{data['Entropy']:.2f}" if isinstance(data.get("Entropy"), float) else ""),
@@ -590,9 +648,12 @@ def _secrets_section(records: list[ToolRecord]) -> str:
             _e(author),
             _e(str(getattr(record, "date", "") or "")),
             _e(str(data.get("Message") or "")),
+            _about_key(record),
         ])
     return _table(
-        ["Rule", "What it is", "File", "Line", "Match", "Entropy", "Commit", "Author", "Date", "Commit message"], rows
+        ["Rule", "What it is", "File", "Line", "Match", "Entropy", "Commit", "Author", "Date", "Commit message",
+         "About the key"],
+        rows,
     )
 
 
@@ -626,9 +687,11 @@ def _hosts_section(report: _Report) -> str:
         if len(known) > _MAX_HOSTS:
             parts.append(f"<p>{len(known) - _MAX_HOSTS:,} more hosts are in the table of all records.</p>")
     if names:
-        listed = "".join(
-            f'<li>{_e(host.name)} <span class="soft">{_e(", ".join(host.found_by))}</span></li>' for host in names
-        )
+        def note(host: Host) -> str:
+            unresolved = "no address in DNS" if host.listed and "dnsx" in report.ran else ""
+            return "; ".join(part for part in (", ".join(host.found_by), unresolved) if part)
+
+        listed = "".join(f'<li>{_e(host.name)} <span class="soft">{_e(note(host))}</span></li>' for host in names)
         parts.append(
             "<h3>Known by name only</h3><p>These names came up, but nothing answered there or was scanned. "
             f'Where each one is known from stands beside it.</p><ul class="names">{listed}</ul>'
@@ -656,6 +719,8 @@ def _answers(host: Host) -> str:
 def _tallied(host: Host) -> str:
     counts = host.severities
     worst = [f'<span class="sev {s}">{counts[s]} {s}</span>' for s in _PROBLEMS if counts[s]]
+    if host.secrets:
+        worst.append(f'<span class="sev high">{_n(len(host.secrets), "key")}</span>')
     noted = counts["info"] + counts["unknown"]
     return " ".join(worst) or (_e(_n(noted, "observation")) if noted else "")
 
@@ -669,15 +734,25 @@ def _host_body(
             ("Reverse DNS", _e(", ".join(host.reverse_names))),
             ("Alias of", _e(", ".join(host.aliases))),
             ("Behind", _e(", ".join(host.front))),
+            ("Network", "<br>".join(_network_line(network) for network in host.networks)),
+            *((label, _lines(_dns_values(host, name))) for label, name in _DNS_FIELDS),
+            ("Email addresses", _e(", ".join(host.emails))),
+            *_product(host),
             ("Known from", _e(", ".join(host.found_by))),
             ("Named on", "<br>".join(_link(url) for url in host.seen_on)),
         ]),
         _ports_table(host),
         _pages_table(host),
+        _crawl(host),
         _visits(host),
+        "<h4>Keys and passwords it serves</h4>" + _secrets_table(host.secrets) if host.secrets else "",
         _host_certificates(certs, now),
+        "<h4>TLS it accepts</h4>" + _tls_table(host.tls) if host.tls else "",
         _host_findings(host, anchors),
         _paths_table(host),
+        _recovered(host),
+        _archived(host),
+        _links(host),
         _host_reputation(host),
     ]
     if host.other:
@@ -686,6 +761,153 @@ def _host_body(
             ([_e(r.tool), _e(r.kind), _link(r.target), _fields(r)] for r in host.other),
         ))
     return "".join(parts)
+
+
+def _port_cves(port: Port) -> str:
+    shown = [
+        f"{_cve(cve)} ({score:g}{', exploit' if exploit else ''})" for cve, score, exploit in port.cves[:_MAX_PORT_CVES]
+    ]
+    more = len(port.cves) - _MAX_PORT_CVES
+    return ", ".join(shown) + (f" and {more} more" if more > 0 else "")
+
+
+#: DNS records listed for a host, besides its addresses and aliases.
+_DNS_FIELDS = (("Mail servers", "mx"), ("Name servers", "ns"), ("TXT records", "txt"), ("CAA records", "caa"))
+
+
+def _dns_values(host: Host, name: str) -> list[str]:
+    return list(dict.fromkeys(value for record in host.dns for value in _strings(getattr(record, name, None))))
+
+
+def _network_line(network: NetworkInfo) -> str:
+    owner = " ".join(part for part in (network.owner, f"({network.asn})" if network.asn else "") if part)
+    seen = f'<a href="#networks">Shodan knows ports {", ".join(map(str, network.ports))}</a>' if network.ports else ""
+    return f"{_e(network.ip)}: {'; '.join(part for part in (_e(owner), seen) if part) or 'owner unknown'}"
+
+
+def _crawl(host: Host) -> str:
+    """What the crawl found on a host: its forms, the addresses its scripts name, every page."""
+    if not host.crawled:
+        return ""
+    forms: dict[tuple[str, str, str], list[str]] = {}
+    for page in host.crawled:
+        for form in getattr(page, "forms", None) or []:
+            key = (
+                str(form.get("method") or "GET").upper(),
+                str(form.get("action") or page.target),
+                ", ".join(texts(form.get("parameters"))),
+            )
+            forms.setdefault(key, []).append(page.target)
+    scripted = [page for page in host.crawled if str(getattr(page, "found_in", "")).startswith("js ")]
+
+    def row(page: ToolRecord) -> list[str]:
+        return [
+            _link(page.target),
+            _e(str(as_int(getattr(page, "status_code", 0)) or "")),
+            _e(str(getattr(page, "content_type", "") or "")),
+            _e(_size(as_int(getattr(page, "content_length", 0)))),
+            _link(str(getattr(page, "source", "") or "")),
+        ]
+
+    head = ["URL", "Status", "Type", "Size", "Found on"]
+    hidden = len(host.crawled) - _MAX_PAGES
+    return (
+        ("<h4>Forms</h4>" + _table(
+            ["Method", "Sends to", "Fields", "On"],
+            (
+                [_e(method), _link(action), _e(fields), _link(pages[0]) + (f" and {len(pages) - 1} more" if len(pages) > 1 else "")]
+                for (method, action, fields), pages in forms.items()
+            ),
+        ) if forms else "")
+        + ("<h4>Addresses named in scripts</h4>" + _table(head, map(row, scripted[:_MAX_PAGES])) if scripted else "")
+        + _aside(
+            f"Everything the crawl reached ({len(host.crawled):,})",
+            _table(head, map(row, host.crawled[:_MAX_PAGES]))
+            + (f"<p>{hidden:,} more in report.json.</p>" if hidden > 0 else ""),
+        )
+    )
+
+
+def _product(host: Host) -> list[tuple[str, str]]:
+    """What a site's icon and markup say about the product it runs."""
+    icons: dict[str, None] = {}
+    products: list[str] = []
+    extensions: list[str] = []
+    protocols: list[str] = []
+    for page in host.pages:
+        data = printed(page)
+        icon = str(getattr(page, "favicon", "") or "")
+        if icon:
+            icons[icon] = None
+        for item in _items(data.get("cpe")):
+            products.append(str(as_mapping(item).get("cpe") or "") or _flat(item))
+        for group, names in as_mapping(data.get("wordpress")).items():
+            extensions += [f"{name} ({str(group).rstrip('s')})" for name in texts(names)]
+        if getattr(page, "http2", False):
+            protocols.append("HTTP/2")
+    search = "https://www.shodan.io/search?query=http.favicon.hash%3A"
+    return [
+        ("Protocol", _e(", ".join(dict.fromkeys(protocols)))),
+        ("Icon", ", ".join(
+            f"{_mono(icon)} ({_link(search + quote(icon), 'servers with the same one')})" for icon in icons
+        )),
+        ("Product", _mono(", ".join(dict.fromkeys(products)))),
+        ("WordPress", _e(", ".join(dict.fromkeys(extensions)))),
+    ]
+
+
+def _recovered(host: Host) -> str:
+    """Addresses only a web archive remembered, that still answer."""
+    if not host.recovered:
+        return ""
+    rows = [
+        [
+            _link(page.target),
+            _e(str(as_int(getattr(page, "status_code", 0)))),
+            _e(str(getattr(page, "title", "") or "")),
+            _e(str(getattr(page, "content_type", "") or "")),
+            _e(_size(as_int(getattr(page, "content_length", 0)))),
+            _link(str(getattr(page, "location", "") or "")),
+        ]
+        for page in host.recovered
+    ]
+    table = _table(["URL", "Status", "Title", "Type", "Size", "Redirects to"], rows)
+    title = f"Old addresses that still answer ({len(rows)})"
+    note = "<p>Web archives remember them, and the crawl found no link to them.</p>"
+    return _aside(title, note + table) if len(rows) > 25 else f"<h4>{title}</h4>{note}{table}"
+
+
+def _links(host: Host) -> str:
+    if not host.links:
+        return ""
+    rows = [
+        [_e(name), _link(str(getattr(record, "url", ""))), _link(record.target)] for name, record in sorted(host.links.items())
+    ]
+    return _aside(f"Other hosts its pages link to ({len(rows)})", _table(["Host", "One such link", "Found on"], rows))
+
+
+def _contacts(hosts: list[Host]) -> str:
+    """Email addresses the sites publish: where phishing would be sent."""
+    rows = [[_e(host.name), _lines(host.emails)] for host in hosts if host.emails]
+    return "<h3>Addresses the sites publish</h3>" + _table(["Host", "Email addresses"], rows) if rows else ""
+
+
+def _archived(host: Host) -> str:
+    if not host.archived:
+        return ""
+    rows = ([_link(r.target), _e(str(getattr(r, "source", "") or ""))] for r in host.archived[:_MAX_ARCHIVED])
+    hidden = len(host.archived) - _MAX_ARCHIVED
+    note = (
+        "<p>At most 50 of them, the most promising, were opened: see the old addresses that still answer.</p>"
+        if host.recovered
+        else "<p>Some are gone, some may have been forgotten and still answer.</p>"
+    )
+    return _aside(
+        f"Addresses web archives remember ({len(host.archived):,})",
+        note
+        + _table(["URL", "Archive"], rows)
+        + (f"<p>{hidden:,} more in report.json.</p>" if hidden > 0 else ""),
+    )
 
 
 def _ports_table(host: Host) -> str:
@@ -700,6 +922,7 @@ def _ports_table(host: Host) -> str:
             "yes" if port.encrypted else "",
             _e(port.system),
             _mono(", ".join(port.cpe)),
+            _port_cves(port),
             _e(", ".join(port.seen_by)),
         ]
 
@@ -709,7 +932,13 @@ def _ports_table(host: Host) -> str:
     ]
     return (
         "<h4>Open ports</h4>"
-        + _table(["Port", "Service", "Software", "TLS", "System", "CPE", "Seen by"], map(row, ports))
+        + _table(["Port", "Service", "Software", "TLS", "System", "CPE", "Known CVEs", "Seen by"], map(row, ports))
+        + (
+            "<p>Known CVEs are what vulners.com lists for the version the service names. A patched build often keeps "
+            "its version, so check before acting.</p>"
+            if any(port.cves for port in ports)
+            else ""
+        )
         + (
             _aside("What nmap's scripts printed", "".join(f"<h4>{_e(n)}</h4><pre>{_e(_cut(o))}</pre>" for n, o in scripts))
             if scripts
@@ -917,6 +1146,82 @@ def _certificates_section(certs: list[Cert], now: datetime) -> str:
             f'<span class="bad">{_e(_and(p for p in problems if p))}</span>' if any(problems) else "",
         ])
     return _table(["Host", "Validity", "Issued to", "Issued by", "Protocol", "Problem"], rows)
+
+
+def _tls_section(servers: list[TlsxResult]) -> str:
+    """Every TLS version and cipher each server accepts."""
+    return "<h3>What the servers accept</h3>" + _tls_table(servers) if servers else ""
+
+
+def _tls_table(servers: Sequence[ToolRecord]) -> str:
+    rows = []
+    for server in servers[:_MAX_HOSTS]:
+        if not isinstance(server, TlsxResult):
+            continue
+        found: dict[str, list[str]] = {}
+        for strengths in server.ciphers.values():
+            for strength, names in strengths.items():
+                known = found.setdefault(strength, [])
+                known.extend(name for name in names if name not in known)
+        by_version = "".join(
+            f"<h4>{_e(version_name(version))}</h4><p>{_e(', '.join(name for names in strengths.values() for name in names))}</p>"
+            for version, strengths in sorted(server.ciphers.items())
+        )
+        old = {"ssl30", "tls10", "tls11"}
+        rows.append([
+            _e(server.target),
+            ", ".join(
+                f'<span class="bad">{version_name(v)}</span>' if v in old else _e(version_name(v)) for v in server.versions
+            ),
+            str(len(found["secure"])) if found.get("secure") else "",
+            str(len(found["weak"])) if found.get("weak") else "",
+            f'<span class="bad">{_e(", ".join(found["insecure"]))}</span>' if found.get("insecure") else "",
+            _aside("Ciphers by version", by_version) if by_version else "",
+        ])
+    table = _table(["Server", "Versions", "Secure ciphers", "Weak ciphers", "Broken ciphers", "All ciphers"], rows)
+    return table + (
+        "<p>TLS 1.0 to 1.3 were tried, SSL 3.0 was not. The ciphers of TLS 1.3 are fixed and all secure. "
+        "A weak cipher is one without forward secrecy or with CBC.</p>"
+        if table
+        else ""
+    )
+
+
+def _networks_section(report: _Report) -> str:
+    """Whose network each address is in, and what Shodan's last pass saw there."""
+    if not report.networks:
+        return ""
+    names: dict[str, list[str]] = {}
+    for host in report.hosts:
+        for network in host.networks:
+            names.setdefault(network.ip, []).append(host.name)
+    rows = []
+    for network in report.networks[:_MAX_HOSTS]:
+        hosts = names.get(network.ip, [])
+        more = len(network.vulns) - _MAX_CVES
+        rows.append([
+            _e(network.ip),
+            _e(", ".join(hosts[:5]) + (f" and {len(hosts) - 5} more" if len(hosts) > 5 else "")),
+            _e(" ".join(part for part in (network.owner, f"({network.asn})" if network.asn else "") if part)),
+            _e(network.prefix),
+            _e(network.country),
+            _e(", ".join(map(str, network.ports))),
+            ", ".join(map(_cve, network.vulns[:_MAX_CVES])) + (f" and {more} more" if more > 0 else ""),
+            _mono(", ".join(network.cpes)),
+            _e(", ".join(network.tags)),
+            _e(", ".join(dict.fromkeys([*network.ptr, *network.hostnames]))),
+        ])
+    seen = any(network.in_shodan for network in report.networks)
+    return _table(
+        ["Address", "Hosts", "Owner", "Network", "Country", "Ports in Shodan", "CVEs in Shodan", "Software", "Tags",
+         "Other names"],
+        rows,
+    ) + (
+        "<p>Ports, software and CVEs are what Shodan saw on its last weekly pass. It guesses CVEs from versions, "
+        "so treat them as a place to look, not as findings. Behind a CDN the address and all of this are the CDN's.</p>"
+        if seen
+        else ""
+    )
 
 
 _SPF_ALL = {
@@ -1127,7 +1432,9 @@ _MAX_VALUE = 300
 
 def _fields(record: ToolRecord) -> str:
     """Every field the tool printed for a record, as ``name: value``."""
-    fields = printed(record) or record.as_dict()
+    # These print blocks within blocks; the record has the same laid out flat.
+    nested = isinstance(record, (KatanaResult, TlsxResult, TrufflehogResult))
+    fields = record.as_dict() if nested else printed(record) or record.as_dict()
     if isinstance(fields.get("info"), dict):  # a finding: its name and severity stand for the block
         fields = {"name": _finding_name(record), "severity": severity_of(record), **fields}
     word = getattr(record, "word", "")
@@ -1148,10 +1455,17 @@ def _records_section(records: list[ToolRecord]) -> str:
         f'<option value="{_e(tool)}">{_e(tool)} ({count:,})</option>'
         for tool, count in Counter(record.tool for record in records).most_common()
     )
+    shown: Counter[str] = Counter()
+    listed = []
+    for index, record in enumerate(records, start=1):
+        shown[record.tool] += 1
+        if shown[record.tool] <= _MAX_RECORDS:
+            listed.append((index, record))
+    cut = _and(f"{tool} ({count:,})" for tool, count in shown.items() if count > _MAX_RECORDS)
     rows = "\n".join(
         f'<tr data-tool="{_e(record.tool)}"><td class="n">{index}</td><td>{_e(record.tool)}</td><td>{_e(record.kind)}</td>'
         f"<td>{_link(record.target)}</td><td>{_fields(record)}</td></tr>"
-        for index, record in enumerate(records, start=1)
+        for index, record in listed
     )
     head = "".join(
         f'<th scope="col"{" aria-sort=ascending" if label == "No." else ""}><button type="button">{label}</button></th>'
@@ -1159,7 +1473,8 @@ def _records_section(records: list[ToolRecord]) -> str:
     )
     return (
         "<p>Requests, responses and page headers are left out here; they are in the sections above and in report.json.</p>"
-        '<div class="controls"><input id="q" type="search" placeholder="Filter" aria-label="Filter the records">'
+        + (f"<p>Only the first {_MAX_RECORDS:,} records are listed of {_e(cut)}; report.json has all.</p>" if cut else "")
+        + '<div class="controls"><input id="q" type="search" placeholder="Filter" aria-label="Filter the records">'
         f'<select id="tool" aria-label="Tool"><option value="">All tools</option>{tools}</select>'
         f'<span id="shown" class="soft">{_n(len(records), "record")}</span></div>\n'
         f'<div class="wide"><table id="record-table"><thead><tr>{head}</tr></thead><tbody>\n{rows}\n</tbody></table></div>'

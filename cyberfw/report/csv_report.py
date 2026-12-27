@@ -20,7 +20,7 @@ COLUMNS = ["tool", "kind", "severity", "target", "detail", "muted"]
 def _row(record: dict[str, Any]) -> dict[str, str]:
     info = as_mapping(record.get("info"))
     severity = info.get("severity") or record.get("severity") or ""
-    detail = info.get("name") or record.get("description") or record.get("title") or ""
+    detail = info.get("name") or record.get("description") or record.get("title") or record.get("detail") or ""
     return {
         "tool": str(record.get("tool") or ""),
         "kind": str(record.get("kind") or ""),
