@@ -144,6 +144,23 @@ def test_the_registry_gives_a_slow_target_time() -> None:
     assert flags["nmap"] == {"--script": "default,vulners"}
 
 
+def test_ffuf_leaves_out_a_site_s_answer_to_everything() -> None:
+    from cyberfw.manager.registry import load_registry
+
+    registry = load_registry(Path(__file__).resolve().parents[2] / "registry.yaml")
+
+    assert registry.require("ffuf").interactive_input == {"-timeout": "30", "-ac": ""}
+
+
+def test_the_bundled_wordlist_asks_for_each_path_once() -> None:
+    """Every line is a request to every site."""
+    words = (Path(__file__).resolve().parents[2] / "wordlists" / "common.txt").read_text(encoding="utf-8").splitlines()
+
+    assert len(words) == len(set(words)) and 1000 < len(words) < 3000
+    assert [word for word in words if not word.strip() or word != word.strip() or word.startswith(("/", "#"))] == []
+    assert {".env", ".git/HEAD", "backup.zip", "admin", "swagger.json", "actuator/heapdump"} <= set(words)
+
+
 def test_the_registry_bounds_the_crawl() -> None:
     """A crawl ends by itself only when the site does."""
     from cyberfw.manager.registry import load_registry

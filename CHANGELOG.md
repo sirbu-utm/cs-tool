@@ -72,6 +72,10 @@ the section gets a number and a date, and a GitHub release publishes it to PyPI.
   registration date and network.
 
 ### Changed
+- The wordlist `--ffuf` falls back to has 1,669 paths instead of 263: copies, dumps,
+  settings files, admin pages, interfaces and what frameworks leave open. ffuf leaves out
+  what a site answers to any address (`-ac`), so one that says "200" to everything no
+  longer fills the report.
 - A stage starts as soon as the stages it reads are done, instead of waiting for every
   stage that started together with them.
 - The tools wait longer for a slow target and try again instead of dropping it: httpx,
