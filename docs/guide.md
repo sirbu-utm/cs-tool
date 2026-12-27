@@ -885,8 +885,8 @@ An example `config.local.yaml`:
 
 ```yaml
 # The maximum number of tool processes running at once — a shared budget for all
-# pipeline stages together. The engine runs independent stages (with no shared
-# input_from dependency) in parallel, and this limit caps the total number of
+# pipeline stages together. A stage starts as soon as the stages it reads are done,
+# so independent ones run in parallel, and this limit caps the total number of
 # processes, not just the fan-out inside one stage.
 concurrency: 4
 request_timeout: 60
@@ -949,7 +949,10 @@ nodes:
     stage: live_http     # by default a node gets the previous stage's records
   - tool: nuclei
     stage: vulns
-    input_from: live_http  # or any earlier stage's, by name
+    input_from: live_http  # or any earlier stage's, by name; a list ([live_http, crawl])
+                           # for several, `seed` for the target of the pipeline
+                           # (alone or in a list)
+    optional: false        # true: left out, with a warning, when the tool is not installed
     max_records: 0         # trim the stage output (0 = no limit)
     severity: critical,high # optional: nuclei -severity for this stage
     tags: cve               # optional: nuclei -tags for this stage
@@ -1376,7 +1379,7 @@ in any version. The built-in tools are written against the same contract.
 | `SUPPORTED_CONTRACTS` | which contract versions it loads |
 | `ToolPlugin` | the tool description: `contract`, `adapter`, `record`, `install` |
 | `BaseTool` | the adapter base class, see below |
-| `ToolContext` | what a stage runs with: `target`, `inputs`, `input_file`, `extra_input`, `output_dir`, `controls` |
+| `ToolContext` | what a stage runs with: `target`, `inputs`, `input_file`, `extra_input`, `output_dir`, `controls`, `work_dir` (a directory the stages of one run share, removed after it) |
 | `ScanControls` | the scan settings in `controls`: `rate_limit`, `severity`, `tags` |
 | `ToolRecord` | the record base class |
 | `Finding` | a finding shaped like a nuclei finding: reports, SARIF, comparison and triage read it |
@@ -1389,9 +1392,15 @@ in any version. The built-in tools are written against the same contract.
   binary is in `self.binary`, the tool name in `name`;
 - output: `parse_line` parses a line with the model from `record`, and if
   `buffered` is set, `parse_output` parses the whole output at once. A line on
-  which `parse_line` failed is skipped, while a `parse_output` error fails the
-  stage;
-- input: `input_flag` — the host list flag (without it no file is created),
+  which `parse_line` failed is skipped, and one it returns `None` for is left out
+  without a warning, while a `parse_output` error fails the stage. `clean_line`
+  rewrites a line before it is shown, parsed or kept, and `read_stderr` sees each
+  stderr line; what they add to `self.notes` is shown to the user;
+- input: `inputs_from` — the targets the tool takes from the records of the stages it
+  reads (each record's `target` by default),
+  `follow_up` — one more command for the same targets, for what one run cannot give,
+  after `follow_up_pause` seconds,
+  `input_flag` — the host list flag (without it no file is created),
   `prepare_inputs` — process the targets before they are written to the file,
   `per_target` — one process per target, `max_parallel` — at most this many of them at
   once (0: as many as `concurrency` allows);

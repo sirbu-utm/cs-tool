@@ -2,11 +2,12 @@
 
 A pipeline is an ordered list of :class:`Node` values. Each node runs its tool
 with a :class:`ToolContext` seeded either from the original ``-d`` target or from
-an earlier stage's validated records — the immediately preceding node by
-default, or the node named by ``Node.input_from``. That single edge per node
-makes the stages a dependency graph, so nodes with no edge between them (two
-stages reading the same upstream stage) run concurrently; a whole ``concurrency``
-budget of tool processes is shared across every stage in flight. Tools that
+earlier stages' validated records — the immediately preceding node by default, or
+the ones named by ``Node.input_from``. Those edges make the stages a dependency
+graph: a node starts as soon as everything it reads is there, so nodes with no edge
+between them (two stages reading the same upstream stage) run concurrently, and a
+slow one holds up only the stages that read it. A whole ``concurrency`` budget of
+tool processes is shared across every stage in flight. Tools that
 accept a host list run in one process via ``-l``/``-iL``; ``per_target`` tools
 fan out one invocation per input.
 A crashed, non-zero or timed-out child (:class:`ExecutionError`) is recorded on
@@ -77,24 +78,60 @@ class Node:
     """One stage of a pipeline.
 
     ``input_from`` names an *earlier* node's ``stage`` whose targets this node
-    consumes; by default a node consumes the immediately preceding node's
+    consumes, or several of them; :data:`SEED` stands for the target of the whole
+    pipeline. By default a node consumes the immediately preceding node's
     records. Several nodes may read the same upstream stage (e.g. nuclei, ffuf
-    and gowitness all scanning httpx's live hosts).
+    and gowitness all scanning httpx's live hosts). A node that reads several stages
+    runs on what the ones that finished gave it, and is skipped only when all failed.
     """
 
     tool: str
     stage: str
     max_records: int = 0  # 0 = unlimited
-    input_from: str | None = None
+    input_from: str | tuple[str, ...] | None = None
     #: Per-stage scan controls; each overrides the run-wide control (settings /
     #: CLI) for this stage, and an unset one falls back to it.
     severity: str = ""
     tags: str = ""
     rate_limit: int | None = None
+    #: The pipeline is worth running without this stage: it is left out, with a
+    #: warning, when its tool is not installed (see :mod:`cyberfw.core.scan`).
+    optional: bool = False
 
     def __post_init__(self) -> None:
         allow = {"-", "_", ".", "/", "\\", ":"}
         self.stage_id = "".join(ch if ch.isalnum() or ch in allow else "_" for ch in self.stage)
+
+
+#: What ``Node.input_from`` calls the target the whole pipeline was given.
+SEED = "seed"
+
+
+def stage_sources(nodes: list[Node]) -> dict[str, tuple[str, ...]]:
+    """The stages each stage reads, by name; none for one that reads the seed alone, and
+    :data:`SEED` among them for one that reads the seed and a stage.
+
+    Raises :class:`ValueError` for an ``input_from`` that names no earlier stage.
+    """
+    sources: dict[str, tuple[str, ...]] = {}
+    previous: str | None = None
+    for node in nodes:
+        named = node.input_from
+        if named is None:
+            sources[node.stage] = () if previous is None else (previous,)
+        elif named in (SEED, (SEED,)) and SEED not in sources:
+            sources[node.stage] = ()
+        else:
+            wanted = (named,) if isinstance(named, str) else tuple(named)
+            missing = [name for name in wanted if name not in sources and name != SEED]
+            if missing or not wanted:
+                raise ValueError(
+                    f"node {node.stage!r} has input_from={named!r}, "
+                    f"which is not an earlier stage (known: {sorted(sources) or '<none>'})"
+                )
+            sources[node.stage] = wanted
+        previous = node.stage
+    return sources
 
 
 @dataclass
@@ -105,8 +142,12 @@ class NodeResult:
     ok: bool = True
     count: int = 0
     error: str | None = None
-    #: True when the node never ran because the stage it reads had failed.
+    #: True when the node never ran because every stage it reads had failed.
     skipped: bool = False
+    #: Records over the node's ``max_records``: found, and left out of the result.
+    cut: int = 0
+    #: What the tool had to say about its own run (``BaseTool.notes``).
+    notes: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -190,6 +231,8 @@ class PipelineEngine:
         #: at the start of each :meth:`run` / :meth:`run_single` so it never
         #: carries over to a different event loop.
         self._proc_sem: asyncio.Semaphore | None = None
+        #: The directory the stages of a pipeline run share, while one runs.
+        self._work_dir: Path | None = None
 
     # -- public --------------------------------------------------------------
     def set_record_callback(self, callback: Callable[[ToolRecord], Awaitable[None]]) -> None:
@@ -234,12 +277,13 @@ class PipelineEngine:
     ) -> PipelineResult:
         """Run ``nodes`` as a dependency graph, threading results forward.
 
-        Each node consumes the targets of the node named by its ``input_from``,
-        or of the immediately preceding node when unset. Nodes with no edge
-        between them — two stages reading the same upstream stage (nmap and
-        httpx both probing naabu's open ports; nuclei, ffuf and gowitness all
-        reading httpx's live hosts) — run concurrently, bounded by
-        ``concurrency`` (a budget shared across every stage running at once).
+        Each node consumes the targets of the nodes named by its ``input_from``,
+        or of the immediately preceding node when unset, and starts as soon as
+        they are done. Nodes with no edge between them — two stages reading the
+        same upstream stage (nmap and httpx both probing naabu's open ports;
+        nuclei, ffuf and gowitness all reading httpx's live hosts) — run
+        concurrently, bounded by ``concurrency`` (a budget shared across every
+        stage running at once).
         ``extra_input`` (e.g. an Ffuf wordlist) is offered to every stage that
         wants it; stages that don't consume it simply ignore it. The aggregate
         keeps the nodes and their records in plan order, so a run reads
@@ -255,111 +299,93 @@ class PipelineEngine:
         """:meth:`run`, its wiring checked."""
         self._proc_sem = None  # a fresh budget, built on this loop at this concurrency
         result = PipelineResult(started_at=datetime.now(timezone.utc))
-        # Resolve each stage's single upstream dependency: its ``input_from``,
-        # else the stage immediately before it (the positional default), else
-        # None for a root stage that seeds from the ``-d`` target.
-        deps: dict[str, str | None] = {}
-        previous: str | None = None
+        sources = stage_sources(nodes)
+        finished: dict[str, NodeResult] = {}
+        records: dict[str, list[ToolRecord]] = {}
+        in_scope_records: dict[str, list[ToolRecord]] = {}
+        waiting = list(nodes)
+        running: dict[asyncio.Task[tuple[NodeResult, list[ToolRecord]]], Node] = {}
+        # Windows Defender may still hold a page it is scanning: what cannot go now is
+        # the system's temporary files' to clean.
+        with tempfile.TemporaryDirectory(prefix="cyberfw-", ignore_cleanup_errors=True) as work_dir:
+            self._work_dir = Path(work_dir)
+            try:
+                while waiting or running:
+                    ready = [
+                        node for node in waiting
+                        if all(name in finished or name not in sources for name in sources[node.stage])
+                    ]
+                    waiting = [node for node in waiting if node not in ready]
+                    for node in ready:
+                        task = asyncio.ensure_future(
+                            self._run_in_graph(node, sources[node.stage], finished, in_scope_records, seed, extra_input)
+                        )
+                        running[task] = node
+                    if not running:  # pragma: no cover - wiring validation makes a stall impossible
+                        raise RuntimeError("pipeline stalled: unresolved stage dependencies")
+                    ended, _ = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
+                    for task in ended:
+                        node = running.pop(task)
+                        finished[node.stage], records[node.stage] = task.result()
+                        in_scope_records[node.stage] = [
+                            record for record in records[node.stage] if in_scope(record.target, self.settings.exclude)
+                        ]
+            finally:
+                # Only an interruption or a failing callback leaves stages running: their
+                # tools are stopped before the run ends.
+                for task in running:
+                    task.cancel()
+                await asyncio.gather(*running, return_exceptions=True)
+                self._work_dir = None
+                result.finished_at = datetime.now(timezone.utc)
+        # Nodes, records and excluded hosts in plan order, however the stages happened to
+        # interleave (the latter deduplicated, keeping the first stage that dropped each).
         for node in nodes:
-            deps[node.stage] = node.input_from if node.input_from is not None else previous
-            previous = node.stage
-        order = {node.stage: index for index, node in enumerate(nodes)}
-
-        outputs: dict[str, list[str]] = {}  # stage -> in-scope targets it produced
-        failed: set[str] = set()  # failed/skipped stages: their consumers cannot run
-        done: set[str] = set()  # stages already processed (ran or skipped)
-        node_results: dict[str, NodeResult] = {}
-        stage_records: dict[str, list[ToolRecord]] = {}
-        excluded: dict[str, list[str]] = {}  # per-stage out-of-scope hosts
-        try:
-            remaining = list(nodes)
-            while remaining:
-                ready = [n for n in remaining if deps[n.stage] is None or deps[n.stage] in done]
-                if not ready:  # pragma: no cover - wiring validation makes a stall impossible
-                    raise RuntimeError("pipeline stalled: unresolved stage dependencies")
-                runnable = await self._skip_failed(ready, deps, failed, done, node_results, stage_records)
-                gathered = await asyncio.gather(
-                    *(self._run_in_graph(node, deps, outputs, seed, extra_input) for node in runnable)
-                )
-                # Fold the wave in plan order so the aggregate is deterministic.
-                for node, (node_result, step_records) in sorted(gathered, key=lambda pair: order[pair[0].stage]):
-                    node_results[node.stage] = node_result
-                    stage_records[node.stage] = step_records
-                    if not node_result.ok:
-                        failed.add(node.stage)
-                    in_scope_inputs: list[str] = []
-                    out_of_scope: list[str] = []
-                    for target in (r.target for r in step_records):
-                        if in_scope(target, self.settings.exclude):
-                            in_scope_inputs.append(target)
-                        else:
-                            out_of_scope.append(hostname_of(target))
-                    outputs[node.stage] = in_scope_inputs
-                    excluded[node.stage] = out_of_scope
-                    done.add(node.stage)
-                remaining = [n for n in remaining if n.stage not in done]
-        finally:
-            result.finished_at = datetime.now(timezone.utc)
-        # Emit nodes, records and excluded hosts in plan order (the latter
-        # deduplicated, keeping the first stage that dropped each host).
-        seen: set[str] = set()
-        for node in nodes:
-            result.nodes.append(node_results[node.stage])
-            result.records.extend(stage_records[node.stage])
-            for host in excluded.get(node.stage, []):
-                if host not in seen:
-                    seen.add(host)
-                    result.excluded.append(host)
+            result.nodes.append(finished[node.stage])
+            result.records.extend(records[node.stage])
+            result.excluded.extend(
+                hostname_of(record.target)
+                for record in records[node.stage]
+                if not in_scope(record.target, self.settings.exclude)
+            )
+        result.excluded = self._uniq(result.excluded)
         return result
-
-    async def _skip_failed(
-        self,
-        ready: list[Node],
-        deps: dict[str, str | None],
-        failed: set[str],
-        done: set[str],
-        node_results: dict[str, NodeResult],
-        stage_records: dict[str, list[ToolRecord]],
-    ) -> list[Node]:
-        """Record a skipped ``done`` event for each ready node whose source failed,
-        and return the nodes that may actually run."""
-        runnable: list[Node] = []
-        for node in ready:
-            source = deps[node.stage]
-            if source in failed:
-                node_result = NodeResult(
-                    node=node,
-                    ok=False,
-                    skipped=True,
-                    error=f"skipped: stage {source!r} failed, so it produced no targets",
-                )
-                await self._emit(
-                    StageEvent(kind="done", stage=node.stage, tool=node.tool, result=node_result)
-                )
-                node_results[node.stage] = node_result
-                stage_records[node.stage] = []
-                failed.add(node.stage)
-                done.add(node.stage)
-                LOG.warning("stage %s skipped: source stage %s failed", node.stage, source)
-            else:
-                runnable.append(node)
-        return runnable
 
     async def _run_in_graph(
         self,
         node: Node,
-        deps: dict[str, str | None],
-        outputs: dict[str, list[str]],
+        sources: tuple[str, ...],
+        finished: dict[str, NodeResult],
+        in_scope_records: dict[str, list[ToolRecord]],
         seed: str | None,
         extra_input: str | None,
-    ) -> tuple[Node, tuple[NodeResult, list[ToolRecord]]]:
-        """Run one node against its upstream stage's in-scope targets — or, for a node
-        that reads no stage, the seed. A node whose source found nothing in scope has
-        nothing to scan: it gets no seed instead, so its tool does not run."""
-        source = deps[node.stage]
-        if source is None:
-            return node, await self._run_node(node, seed, [], extra_input=extra_input)
-        return node, await self._run_node(node, None, outputs.get(source, []), extra_input=extra_input)
+    ) -> tuple[NodeResult, list[ToolRecord]]:
+        """Run one node against its upstream stages' in-scope records — or, for a node
+        that reads no stage, the seed. A node whose sources found nothing in scope has
+        nothing to scan: it gets no seed instead, so its tool does not run. One whose
+        sources all failed is skipped, with a ``done`` event that says so."""
+        if not sources:
+            return await self._run_node(node, seed, [], extra_input=extra_input)
+        usable = [name for name in sources if name in finished and finished[name].ok]
+        if usable or any(name not in finished for name in sources):
+            upstream = [record for name in usable for record in in_scope_records[name]]
+            if seed and any(name not in finished for name in sources):
+                upstream.insert(0, ToolRecord(tool=SEED, kind="host", target=seed))
+            return await self._run_node(node, None, [], extra_input=extra_input, upstream=upstream, whole=seed)
+        failed = " and ".join(repr(name) for name in sources)
+        node_result = NodeResult(
+            node=node,
+            ok=False,
+            skipped=True,
+            error=(
+                f"skipped: stage {failed} failed, so it produced no targets"
+                if len(sources) == 1
+                else f"skipped: stages {failed} failed, so they produced no targets"
+            ),
+        )
+        await self._emit(StageEvent(kind="done", stage=node.stage, tool=node.tool, result=node_result))
+        LOG.warning("stage %s skipped: source stage %s failed", node.stage, failed)
+        return node_result, []
 
     async def run_single(
         self, node: Node, ctx: ToolContext, *, parse: bool = True
@@ -394,14 +420,7 @@ class PipelineEngine:
         for node in nodes:
             check_stage_name(node.stage)
         check_stage_files([node.stage for node in nodes])
-        seen: set[str] = set()
-        for node in nodes:
-            if node.input_from is not None and node.input_from not in seen:
-                raise ValueError(
-                    f"node {node.stage!r} has input_from={node.input_from!r}, "
-                    f"which is not an earlier stage (known: {sorted(seen) or '<none>'})"
-                )
-            seen.add(node.stage)
+        stage_sources(nodes)
 
     # -- internals -----------------------------------------------------------
     def _controls(self, node: Node | None = None) -> ScanControls:
@@ -422,33 +441,57 @@ class PipelineEngine:
         *,
         parse: bool = True,
         extra_input: str | None = None,
+        upstream: list[ToolRecord] | None = None,
+        whole: str | None = None,
     ) -> tuple[NodeResult, list[ToolRecord]]:
+        """Run ``node`` on the seed, on ``inputs``, or on what its tool takes from the
+        ``upstream`` records of the stages it reads (``whole`` is the pipeline's seed then)."""
         ctx = ToolContext(
             target=seed,
             inputs=inputs,
             extra_input=extra_input if extra_input is not None else self.settings.wordlist,
             controls=self._controls(node),
+            work_dir=self._work_dir,
         )
 
-        node_result, records = await self._attempt(node, ctx, parse=parse)
+        node_result, records = await self._attempt(node, ctx, parse=parse, upstream=upstream, whole=whole)
         await self._emit(StageEvent(kind="done", stage=node.stage, tool=node.tool, result=node_result))
         return node_result, records
 
     async def _attempt(
-        self, node: Node, ctx: ToolContext, *, parse: bool
+        self,
+        node: Node,
+        ctx: ToolContext,
+        *,
+        parse: bool,
+        upstream: list[ToolRecord] | None = None,
+        whole: str | None = None,
     ) -> tuple[NodeResult, list[ToolRecord]]:
         """Run the node and fold every failure mode into a ``NodeResult``."""
+        notes: list[str] = []
         try:
             # Inside the try: a registered-but-uninstalled tool is a failed
             # stage like any other, not the end of the run (and its report).
             adapter = self.build_tool(node.tool)
+            notes = adapter.notes
+            if upstream is not None:
+                # A tool may take names out of a record that is in scope itself: a
+                # certificate covers more than its host. The seed was given by hand, and
+                # a directory on this computer (trufflehog's) is no host.
+                given = hostname_of(whole) if whole else None
+                ctx.inputs = [
+                    target for target in adapter.inputs_from(upstream, whole)
+                    if in_scope(target, self.settings.exclude)
+                    or hostname_of(target) == given
+                    or Path(target).is_absolute()
+                ]
             records = await self._dispatch(adapter, ctx, node, parse=parse)
         except ExecutionError as exc:
             LOG.warning("stage %s failed: %s (stderr tail: %s)", node.stage, exc, exc.stderr_tail)
             # Still a failed stage (its consumers are skipped), but what the tool
             # found before timing out or crashing belongs in the report.
             partial = exc.partial_records[: node.max_records] if node.max_records else exc.partial_records
-            return NodeResult(node=node, ok=False, count=len(partial), error=str(exc)), partial
+            return NodeResult(node=node, ok=False, count=len(partial), error=str(exc), notes=notes), partial
         except (ToolNotFoundError, ValueError) as exc:
             # Expected, user-actionable pre-flight errors (missing wordlist,
             # missing target): a clean stage failure, no scary traceback.
@@ -466,9 +509,10 @@ class PipelineEngine:
                 self.context.close_stage(node.stage_id)
 
         records = self._distinct_ports(records)
-        if node.max_records:
+        cut = max(0, len(records) - node.max_records) if node.max_records else 0
+        if cut:
             records = records[: node.max_records]
-        return NodeResult(node=node, ok=True, count=len(records)), records
+        return NodeResult(node=node, ok=True, count=len(records), cut=cut, notes=notes), records
 
     async def _dispatch(
         self, adapter: BaseTool, ctx: ToolContext, node: Node, *, parse: bool = True
@@ -485,6 +529,8 @@ class PipelineEngine:
             return []
 
         inputs = self._uniq(adapter.prepare_inputs(ctx.inputs)) if has_inputs else []
+        if has_inputs and not inputs:  # nothing among them is this tool's to scan
+            return []
         input_file: Path | None = None
         if adapter.input_flag and inputs:
             input_file = self._materialize(node.stage_id, inputs)
@@ -496,30 +542,46 @@ class PipelineEngine:
             extra_input=ctx.extra_input,
             output_dir=self._output_dir(),
             controls=ctx.controls,
+            work_dir=ctx.work_dir,
         )
         try:
             cmd = adapter.build_cmd(run_ctx)
             await self._emit(StageEvent(kind="start", stage=node.stage, tool=node.tool, done=0, total=1))
-            async with self._proc_semaphore():
-                return await run_stage(
-                    cmd,
-                    tool=node.tool,
-                    stage=node.stage_id,
-                    context=self.context,
-                    on_record=self._on_record,
-                    on_stderr=self._on_stderr,
-                    on_stdout_raw=self._on_stdout_raw,
-                    parse_line=adapter.parse_line,
-                    parse_buffer=adapter.parse_output if adapter.buffered else None,
-                    parse=parse,
-                    timeout=self.settings.stage_timeout,
-                    env=tool_environment(adapter.spec.env),
-                )
+            records = await self._run_whole(cmd, adapter, node, parse=parse)
+            while (more := adapter.follow_up()) is not None:
+                await asyncio.sleep(adapter.follow_up_pause)
+                try:
+                    records += await self._run_whole(more, adapter, node, parse=parse)
+                except ExecutionError as exc:
+                    LOG.warning("stage %s: a further run failed: %s (stderr tail: %s)", node.stage, exc, exc.stderr_tail)
+                    records += exc.partial_records
+                    adapter.notes.append(f"part of its work is missing: {exc}")
+                    break
+            return records
         finally:
             # A session keeps its .input next to the stage's JSONL; without one
             # it is a temp file only this process uses, so it goes with the stage.
             if input_file is not None and self.context is None:
                 input_file.unlink(missing_ok=True)
+
+    async def _run_whole(self, cmd: list[str], adapter: BaseTool, node: Node, *, parse: bool) -> list[ToolRecord]:
+        """Run one command for all of a stage's targets."""
+        async with self._proc_semaphore():
+            return await run_stage(
+                cmd,
+                tool=node.tool,
+                stage=node.stage_id,
+                context=self.context,
+                on_record=self._on_record,
+                on_stderr=self._stderr_reader(adapter),
+                on_stdout_raw=self._on_stdout_raw,
+                clean_line=adapter.clean_line,
+                parse_line=adapter.parse_line,
+                parse_buffer=adapter.parse_output if adapter.buffered else None,
+                parse=parse,
+                timeout=self.settings.stage_timeout,
+                env=tool_environment(adapter.spec.env),
+            )
 
     async def _fan_out(
         self, adapter: BaseTool, ctx: ToolContext, node: Node, *, parse: bool = True
@@ -547,7 +609,8 @@ class PipelineEngine:
             async with own, semaphore:
                 cmd = adapter.build_cmd(
                     ToolContext(
-                        target=target, extra_input=ctx.extra_input, output_dir=output_dir, controls=ctx.controls
+                        target=target, extra_input=ctx.extra_input, output_dir=output_dir, controls=ctx.controls,
+                        work_dir=ctx.work_dir,
                     )
                 )
                 try:
@@ -557,8 +620,9 @@ class PipelineEngine:
                         stage=node.stage_id,
                         context=self.context,
                         on_record=self._on_record,
-                        on_stderr=self._on_stderr,
+                        on_stderr=self._stderr_reader(adapter),
                         on_stdout_raw=self._on_stdout_raw,
+                        clean_line=adapter.clean_line,
                         parse_line=adapter.parse_line,
                         parse_buffer=adapter.parse_output if adapter.buffered else None,
                         parse=parse,
@@ -587,6 +651,16 @@ class PipelineEngine:
                 partial_records=records,
             )
         return records
+
+    def _stderr_reader(self, adapter: BaseTool) -> Callable[[str], Awaitable[None]]:
+        """Show each stderr line to the adapter, then to whoever listens to the run."""
+
+        async def read(line: str) -> None:
+            adapter.read_stderr(line)
+            if self._on_stderr is not None:
+                await self._on_stderr(line)
+
+        return read
 
     def _output_dir(self) -> Path | None:
         """Where a tool writes files of its own: the session directory, if there is one,

@@ -122,7 +122,7 @@ class GowitnessTool(BaseTool):
             *self.static_flags(),
         ]
 
-    def parse_line(self, line: str, lineno: int) -> ToolRecord:
+    def parse_line(self, line: str, lineno: int) -> ToolRecord | None:
         """The result gowitness wrote for the URL it printed."""
         path = self._results.pop(line.strip(), None)
         if path is None:  # a gowitness that prints the result itself

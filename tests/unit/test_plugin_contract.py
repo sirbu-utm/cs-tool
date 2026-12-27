@@ -53,16 +53,21 @@ CONTRACT_1: dict[str, object] = {
             "__init__": "def(self, spec: 'ToolSpec', binary: 'Path') -> 'None'",
             "buffered": "False",
             "build_cmd": "def(self, ctx: 'ToolContext') -> 'list[str]'",
+            "clean_line": "def(self, line: 'str') -> 'str'",
             "extra_input_prompt": "None",
             "input_flag": "property",
+            "follow_up": "def(self) -> 'list[str] | None'",
+            "follow_up_pause": "0.0",
+            "inputs_from": "def(self, records: 'list[ToolRecord]', seed: 'str | None' = None) -> 'list[str]'",
             "missing_requirement": "classmethod(cls, tools_dir: 'Path | None' = None) -> 'str | None'",
             "name": "property",
-            "parse_line": "def(self, line: 'str', lineno: 'int') -> 'ToolRecord'",
+            "parse_line": "def(self, line: 'str', lineno: 'int') -> 'ToolRecord | None'",
             "parse_output": "def(self, text: 'str') -> 'list[ToolRecord]'",
             "max_parallel": "0",
             "per_target": "False",
             "prepare_inputs": "def(self, inputs: 'list[str]') -> 'list[str]'",
             "rate_args": "def(self, ctx: 'ToolContext', flag: 'str' = '-rate-limit') -> 'list[str]'",
+            "read_stderr": "def(self, line: 'str') -> 'None'",
             "redact_secrets": "True",
             "static_flags": "def(self) -> 'list[str]'",
             "target_prompt": "'Target (domain, URL or host)'",
@@ -77,16 +82,18 @@ CONTRACT_1: dict[str, object] = {
             "input_file: Path | None",
             "extra_input: str | None",
             "output_dir: Path | None",
-            "controls: ScanControls"
+            "controls: ScanControls",
+            "work_dir: Path | None"
         ],
         "config": {},
         "abstract": [],
         "members": {
-            "__init__": "def(self, target: 'str | None' = None, inputs: 'list[str]' = <factory>, input_file: 'Path | None' = None, extra_input: 'str | None' = None, output_dir: 'Path | None' = None, controls: 'ScanControls' = <factory>) -> None",
+            "__init__": "def(self, target: 'str | None' = None, inputs: 'list[str]' = <factory>, input_file: 'Path | None' = None, extra_input: 'str | None' = None, output_dir: 'Path | None' = None, controls: 'ScanControls' = <factory>, work_dir: 'Path | None' = None) -> None",
             "extra_input": "None",
             "input_file": "None",
             "output_dir": "None",
-            "target": "None"
+            "target": "None",
+            "work_dir": "None"
         }
     },
     "ScanControls": {
@@ -259,7 +266,7 @@ def test_the_contract_is_what_version_1_promises() -> None:
 
 
 def test_the_built_in_tools_take_the_contract_from_cyberfw_plugin() -> None:
-    # The nine built-in tools use exactly what a plugin gets — never a way around it.
+    # The built-in tools use exactly what a plugin gets — never a way around it.
     offenders = []
     for path in sorted((PACKAGE / "tools").glob("*.py")):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):

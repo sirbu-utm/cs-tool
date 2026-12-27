@@ -243,6 +243,7 @@ def run_pipeline(
     tags: str = "",
     rate_limit: int | None = None,
     exclude: Sequence[str] = (),
+    skip: Sequence[str] = (),
     mail: bool = True,
     takeover: bool = True,
     intel: bool = True,
@@ -260,15 +261,17 @@ def run_pipeline(
 
     ``settings`` default to the CLI's (env, ``config.local.yaml``); ``severity``,
     ``tags``, ``rate_limit`` and ``exclude`` override them for this call only.
-    VirusTotal runs only with ``vt_key`` — the API never looks for a key or asks.
+    ``skip`` leaves out stages the pipeline can do without, by tool or stage name
+    (``["katana"]``). VirusTotal runs only with ``vt_key`` — the API never looks for a key or asks.
     ``baseline`` names the earlier run to compare with (else the newest of the same
     pipeline and seed); ``compare=False`` skips the comparison. ``save`` keeps the
     reports; a callable is asked after the comparison, before anything is written.
     A session this call made is removed when the run is not saved.
 
     Raises :class:`ValueError` (no target; a session that is not a plain name; a
-    rate limit below 1), :class:`TypeError` (``exclude`` as one bare str),
-    :class:`RegistryError` (an unknown pipeline, or a tool it names),
+    rate limit below 1), :class:`TypeError` (``exclude`` or ``skip`` as one bare str),
+    :class:`RegistryError` (an unknown pipeline, a tool it names, or a stage it cannot
+    ``skip``),
     :class:`PreflightError` (stages cannot run and ``force_start`` is not set),
     :class:`ReportError` (the reports cannot be written) and
     :class:`CyberfwError` (the engine itself failed).
@@ -277,12 +280,14 @@ def run_pipeline(
         raise ValueError("a pipeline needs a target")
     if session:
         checked_session(session)
+    _check_list("skip", skip)
     settings = _settings(settings, severity=severity, tags=tags, rate_limit=rate_limit, exclude=exclude)
     relay = _Relay(observer)
     manager = open_manager(settings)
     try:
         prepared = prepare_pipeline(
-            name, target, settings=settings, manager=manager, ffuf=ffuf, gowitness=gowitness, max_httpx=max_httpx
+            name, target, settings=settings, manager=manager, ffuf=ffuf, gowitness=gowitness, max_httpx=max_httpx,
+            skip=skip,
         )
         relay.on_plan(plan_of(prepared))
         for warning in prepared.warnings:
@@ -324,15 +329,19 @@ def plan_pipeline(
     ffuf: bool = False,
     gowitness: bool | None = None,
     max_httpx: int = 0,
+    skip: Sequence[str] = (),
 ) -> Plan:
     """What :func:`run_pipeline` would run, without running it: each stage, the
     stage it reads, its tool's state, what blocks and what only weakens the run.
-    Raises :class:`RegistryError` for an unknown pipeline or a tool it names."""
+    Raises :class:`RegistryError` for an unknown pipeline, a tool it names or a stage
+    it cannot ``skip``."""
+    _check_list("skip", skip)
     settings = _settings(settings)
     manager = open_manager(settings)
     try:
         return plan_of(prepare_pipeline(
-            name, target, settings=settings, manager=manager, ffuf=ffuf, gowitness=gowitness, max_httpx=max_httpx
+            name, target, settings=settings, manager=manager, ffuf=ffuf, gowitness=gowitness, max_httpx=max_httpx,
+            skip=skip,
         ))
     finally:
         manager.close()

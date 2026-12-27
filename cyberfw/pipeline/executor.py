@@ -239,8 +239,9 @@ async def run_stage(
     on_stderr: Callable[[str], Awaitable[None]] | None = None,
     on_stdout_raw: Callable[[str], Awaitable[None]] | None = None,
     parse: bool = True,
-    parse_line: Callable[[str, int], ToolRecord] | None = None,
+    parse_line: Callable[[str, int], ToolRecord | None] | None = None,
     parse_buffer: Callable[[str], list[ToolRecord]] | None = None,
+    clean_line: Callable[[str], str] | None = None,
     timeout: float | None = None,
     env: Mapping[str, str] | None = None,
 ) -> list[ToolRecord]:
@@ -254,7 +255,9 @@ async def run_stage(
     per validated record (Rich live table), before persisting to ``context``.
     ``on_stderr`` is awaited per stderr line as it arrives (e.g. ``--no-parse``
     passthrough), independently of the bounded tail kept for error reporting.
-    ``parse_line`` may adapt a tool's non-JSON output format. ``parse_buffer``
+    ``clean_line`` rewrites every stdout line before anything reads, shows or keeps it.
+    ``parse_line`` may adapt a tool's non-JSON output format, or leave a line out by
+    returning ``None``. ``parse_buffer``
     is for tools that emit a single JSON document (not JSONL, e.g. gitleaks):
     the whole stdout is collected and parsed once after the process exits or
     is stopped. A usable document survives a failed exit or timeout; an invalid
@@ -321,6 +324,8 @@ async def run_stage(
                 break
             lineno += 1
             text = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+            if clean_line is not None:
+                text = clean_line(text)
             if on_stdout_raw is not None:
                 # Every stdout line verbatim, independent of parsing — lets a
                 # caller show exactly what the tool prints while records are

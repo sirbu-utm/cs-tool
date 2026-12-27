@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import sys
 import tempfile
 from collections.abc import Iterator
@@ -21,8 +22,8 @@ from cyberfw.manager import ToolManager
 from cyberfw.manager.registry import load_registry
 from cyberfw.pipeline.context import SessionContext
 from cyberfw.pipeline.engine import Node, PipelineEngine, StageEvent
-from cyberfw.pipeline.schemas import ToolRecord
-from cyberfw.plugin import BaseTool, ToolContext
+from cyberfw.pipeline.schemas import SubfinderResult, ToolRecord
+from cyberfw.plugin import BaseTool, ToolContext, ToolSpec
 
 
 class _StubTool(BaseTool):
@@ -1436,3 +1437,241 @@ async def test_every_run_stops_its_tools_on_a_signal_that_would_end_cyberfw(
     await engine.run_single(Node(tool="subfinder", stage="subfinder"), ToolContext(target="seed.example.com"))
 
     assert entered == ["in", "out", "in", "out"]
+
+
+class _GraphTool(BaseTool):
+    """Prints one record per name in ``emits``, after ``delay`` seconds; remembers what it was given."""
+
+    def __init__(self, spec: ToolSpec, binary: Path, *, emits: tuple[str, ...] = (), delay: float = 0.0, code: int = 0) -> None:
+        super().__init__(spec, binary)
+        self.emits, self.delay, self.code = emits, delay, code
+        self.seen: ToolContext | None = None
+
+    def build_cmd(self, ctx: ToolContext) -> list[str]:
+        self.seen = ctx
+        lines = [json.dumps({"host": name, "source": "stub"}) for name in self.emits]
+        script = f"import sys, time; time.sleep({self.delay}); print({chr(10).join(lines)!r}); sys.exit({self.code})"
+        return [sys.executable, "-c", script]
+
+
+class TestStageGraph:
+    """Stages that read several stages, the seed, or what a tool wants of the records."""
+
+    def _engine(self, tmp_path: Path, **tools: dict[str, object]) -> tuple[PipelineEngine, dict[str, _GraphTool]]:
+        registry_path = tmp_path / "registry.yaml"
+        registry_path.write_text(
+            "".join(f"{name}:\n  repo: org/{name}\n  asset_patterns: []\n" for name in tools), encoding="utf-8"
+        )
+        engine = _make_engine(tmp_path, registry_path)
+        built: dict[str, _GraphTool] = {}
+        for name, options in tools.items():
+            tool = _GraphTool(engine.tool_manager.spec(name), tmp_path / name, **options)  # type: ignore[arg-type]
+            tool._record = SubfinderResult
+            built[name] = tool
+        engine.build_tool = lambda name: built[name]  # type: ignore[method-assign]
+        return engine, built
+
+    async def test_a_stage_reads_several_stages_and_the_seed(self, tmp_path: Path) -> None:
+        engine, tools = self._engine(
+            tmp_path, one={"emits": ("a.example.com",)}, two={"emits": ("b.example.com",)}, last={}, own={}
+        )
+
+        result = await engine.run([
+            Node(tool="one", stage="one"),
+            Node(tool="two", stage="two"),
+            Node(tool="last", stage="last", input_from=("one", "two")),
+            Node(tool="own", stage="own", input_from="seed"),
+        ], seed="example.com")
+
+        assert result.succeeded()
+        assert tools["last"].seen is not None and tools["last"].seen.inputs == ["a.example.com", "b.example.com"]
+        assert tools["own"].seen is not None and tools["own"].seen.target == "example.com"
+
+    async def test_one_failed_source_costs_only_its_targets(self, tmp_path: Path) -> None:
+        engine, tools = self._engine(
+            tmp_path, one={"emits": ("a.example.com",)}, two={"emits": ("b.example.com",), "code": 3}, last={}, alone={}
+        )
+
+        result = await engine.run([
+            Node(tool="one", stage="one"),
+            Node(tool="two", stage="two", input_from="one"),
+            Node(tool="last", stage="last", input_from=("one", "two")),
+            Node(tool="alone", stage="alone", input_from="two"),
+        ], seed="example.com")
+
+        assert [(node.node.stage, node.ok, node.skipped) for node in result.nodes] == [
+            ("one", True, False), ("two", False, False), ("last", True, False), ("alone", False, True),
+        ]
+        assert tools["last"].seen is not None and tools["last"].seen.inputs == ["a.example.com"]
+
+    async def test_a_stage_whose_every_source_failed_is_skipped(self, tmp_path: Path) -> None:
+        engine, tools = self._engine(tmp_path, one={"code": 1}, two={"code": 1}, last={})
+
+        result = await engine.run([
+            Node(tool="one", stage="one"),
+            Node(tool="two", stage="two", input_from="seed"),
+            Node(tool="last", stage="last", input_from=("one", "two")),
+        ], seed="example.com")
+
+        assert result.nodes[2].skipped and tools["last"].seen is None
+        assert result.nodes[2].error == "skipped: stages 'one' and 'two' failed, so they produced no targets"
+
+    async def test_a_stage_starts_when_its_own_sources_are_done(self, tmp_path: Path) -> None:
+        """A slow stage beside it (a web archive) holds up only the stages that read it."""
+        engine, _ = self._engine(tmp_path, slow={"delay": 3.0}, quick={"emits": ("a.example.com",)}, reader={})
+        finished: list[str] = []
+
+        async def on_stage(event: StageEvent) -> None:
+            if event.kind == "done":
+                finished.append(event.stage)
+
+        engine.set_stage_callback(on_stage)
+        result = await engine.run([
+            Node(tool="slow", stage="slow"),
+            Node(tool="quick", stage="quick", input_from="seed"),
+            Node(tool="reader", stage="reader", input_from="quick"),
+        ], seed="example.com")
+
+        assert finished == ["quick", "reader", "slow"]
+        assert [node.node.stage for node in result.nodes] == ["slow", "quick", "reader"]  # the plan's order
+
+    async def test_a_failing_callback_stops_the_stages_still_running(self, tmp_path: Path) -> None:
+        engine, _ = self._engine(tmp_path, slow={"delay": 60.0}, quick={})
+
+        async def on_stage(event: StageEvent) -> None:
+            if event.kind == "done":
+                raise RuntimeError("the view broke")
+
+        engine.set_stage_callback(on_stage)
+        nodes = [Node(tool="slow", stage="slow"), Node(tool="quick", stage="quick", input_from="seed")]
+        with pytest.raises(RuntimeError, match="the view broke"):
+            await asyncio.wait_for(engine.run(nodes, seed="example.com"), timeout=30)
+
+    async def test_the_stages_share_a_directory_that_goes_with_the_run(self, tmp_path: Path) -> None:
+        engine, tools = self._engine(tmp_path, one={"emits": ("a.example.com",)}, two={})
+
+        await engine.run([Node(tool="one", stage="one"), Node(tool="two", stage="two")], seed="example.com")
+
+        first, second = (tools[name].seen for name in ("one", "two"))
+        assert first is not None and second is not None
+        assert first.work_dir is not None and first.work_dir == second.work_dir
+        assert not first.work_dir.exists()
+
+    async def test_a_tool_on_its_own_gets_no_shared_directory(self, tmp_path: Path) -> None:
+        engine, tools = self._engine(tmp_path, one={})
+
+        await engine.run_single(Node(tool="one", stage="one"), ToolContext(target="example.com"))
+
+        assert tools["one"].seen is not None and tools["one"].seen.work_dir is None
+
+    async def test_records_over_the_limit_are_counted(self, tmp_path: Path) -> None:
+        engine, _ = self._engine(tmp_path, one={"emits": ("a.example.com", "b.example.com", "c.example.com")})
+
+        result = await engine.run([Node(tool="one", stage="one", max_records=2)], seed="example.com")
+
+        assert (result.nodes[0].count, result.nodes[0].cut, len(result.records)) == (2, 1, 2)
+
+    async def test_what_a_tool_says_about_its_run_is_kept(self, tmp_path: Path) -> None:
+        class Talkative(_GraphTool):
+            def build_cmd(self, ctx: ToolContext) -> list[str]:
+                return [sys.executable, "-c", "import sys; print('archive down', file=sys.stderr)"]
+
+            def read_stderr(self, line: str) -> None:
+                self.notes.append(line)
+
+        engine, _ = self._engine(tmp_path, one={})
+        tool = Talkative(engine.tool_manager.spec("one"), tmp_path / "one")
+        engine.build_tool = lambda name: tool  # type: ignore[method-assign]
+        heard: list[str] = []
+
+        async def on_stderr(line: str) -> None:
+            heard.append(line)
+
+        engine.set_stderr_callback(on_stderr)
+        result = await engine.run([Node(tool="one", stage="one")], seed="example.com")
+
+        assert result.nodes[0].notes == ["archive down"] and heard == ["archive down"]
+
+    async def test_a_line_is_cleaned_before_anything_sees_it(self, tmp_path: Path) -> None:
+        class Secretive(_GraphTool):
+            def clean_line(self, line: str) -> str:
+                return line.replace("secret", "hidden")
+
+        engine, _ = self._engine(tmp_path, one={})
+        tool = Secretive(engine.tool_manager.spec("one"), tmp_path / "one", emits=("secret.example.com",))
+        tool._record = SubfinderResult
+        engine.build_tool = lambda name: tool  # type: ignore[method-assign]
+        shown: list[str] = []
+
+        async def on_stdout(line: str) -> None:
+            shown.append(line)
+
+        engine.set_stdout_raw_callback(on_stdout)
+        node = Node(tool="one", stage="one")
+        parsed = await engine.run([node], seed="example.com")
+        _, raw = await engine.run_single(node, ToolContext(target="example.com"), parse=False)
+
+        assert [record.target for record in parsed.records] == ["hidden.example.com"]
+        assert "secret" not in "".join([*shown, *(record.raw for record in raw)])
+
+    async def test_a_stage_may_read_the_seed_beside_other_stages(self, tmp_path: Path) -> None:
+        """subfinder does not list the domain itself; and when it fails, the domain is still there."""
+        for code, inputs in ((0, ["example.com", "a.example.com"]), (1, ["example.com"])):
+            engine, tools = self._engine(tmp_path, one={"emits": ("a.example.com",), "code": code}, last={})
+
+            await engine.run([
+                Node(tool="one", stage="one"),
+                Node(tool="last", stage="last", input_from=("seed", "one")),
+            ], seed="example.com")
+
+            assert tools["last"].seen is not None and tools["last"].seen.inputs == inputs
+
+    async def test_a_name_a_tool_reads_out_of_a_record_is_held_to_the_scope(self, tmp_path: Path) -> None:
+        class Digger(_GraphTool):
+            def inputs_from(self, records: list[ToolRecord], seed: str | None = None) -> list[str]:
+                return [seed or "", "https://private.example.com/x", "open.example.com", str(tmp_path)]
+
+        engine, _ = self._engine(tmp_path, one={"emits": ("a.example.com",)}, last={})
+        engine.settings.exclude = ["private.*", "example.com", "c*", "/*"]
+        first = engine.build_tool("one")
+        digger = Digger(engine.tool_manager.spec("last"), tmp_path / "last")
+        engine.build_tool = lambda name: digger if name == "last" else first  # type: ignore[method-assign]
+
+        await engine.run([Node(tool="one", stage="one"), Node(tool="last", stage="last")], seed="example.com")
+
+        # The seed was given by hand: it is never excluded.
+        assert digger.seen is not None and digger.seen.inputs == ["example.com", "open.example.com", str(tmp_path)]
+
+    async def test_a_tool_may_run_again_for_what_one_run_cannot_give(self, tmp_path: Path) -> None:
+        class Twice(_GraphTool):
+            left = 1
+
+            def follow_up(self) -> list[str] | None:
+                if not self.left:
+                    return None
+                self.left -= 1
+                return self.build_cmd(ToolContext())
+
+        engine, _ = self._engine(tmp_path, one={})
+        for code, ok_records in ((0, 2), (3, 2)):
+            tool = Twice(engine.tool_manager.spec("one"), tmp_path / "one", emits=("a.example.com",))
+            tool._record = SubfinderResult
+            engine.build_tool = lambda name, tool=tool: tool  # type: ignore[method-assign, misc]
+            original = tool.follow_up
+
+            def failing(tool: Twice = tool, code: int = code, original: object = original) -> list[str] | None:
+                tool.code = code
+                return original()  # type: ignore[operator, no-any-return]
+
+            tool.follow_up = failing  # type: ignore[method-assign]
+            result = await engine.run([Node(tool="one", stage="one")], seed="example.com")
+
+            assert result.succeeded() and len(result.records) == ok_records
+            assert result.nodes[0].notes == (["part of its work is missing: one exited with code 3"] if code else [])
+
+    @pytest.mark.parametrize("source", ["nowhere", ("one", "nowhere"), ()])
+    async def test_a_source_that_is_no_earlier_stage_is_refused(self, tmp_path: Path, source: str | tuple[str, ...]) -> None:
+        engine, _ = self._engine(tmp_path, one={})
+
+        with pytest.raises(ValueError, match="not an earlier stage"):
+            await engine.run([Node(tool="one", stage="one"), Node(tool="one", stage="two", input_from=source)], seed="x")

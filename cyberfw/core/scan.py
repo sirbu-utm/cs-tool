@@ -9,7 +9,8 @@ itself as a ``scan`` step around them.
 from __future__ import annotations
 
 import functools
-from dataclasses import dataclass
+from collections.abc import Collection, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import NamedTuple
 
@@ -19,13 +20,16 @@ from cyberfw.config import Settings
 from cyberfw.core.events import Note, RunObserver, StepEvent
 from cyberfw.core.sessions import Session
 from cyberfw.core.workspace import tool_state
+from cyberfw.exceptions import RegistryError
 from cyberfw.manager import ToolManager, find_in_path
 from cyberfw.pipeline.engine import (
+    SEED,
     Node,
     PipelineEngine,
     PipelineResult,
     StageEvent,
     dependency_hint,
+    stage_sources,
 )
 from cyberfw.pipeline.schemas import ToolRecord
 from cyberfw.pipelines import PIPELINES, build
@@ -48,7 +52,7 @@ class PlanStage:
     index: int
     tool: str
     stage: str
-    #: ``seed``, or the stage whose targets it reads.
+    #: ``seed``, or the stages whose targets it reads: ``live_http, crawl``.
     consumes: str
     #: ``ready`` / ``blocked`` / ``not installed``.
     state: str
@@ -111,6 +115,76 @@ def resolve_gowitness(flag: bool | None, manager: ToolManager, tools_dir: Path) 
     )
 
 
+def _without(nodes: list[Node], leaving: Collection[str]) -> tuple[list[Node], list[Node]]:
+    """``nodes`` without the stages named in ``leaving``: what is left, and what else had
+    to go because it read nothing but those.
+
+    A stage that reads one of them among others goes on with the others. Raises
+    :class:`RegistryError` when a stage the pipeline cannot do without would have
+    nothing to read.
+    """
+    sources = stage_sources(nodes)
+    gone = set(leaving)
+    kept: list[Node] = []
+    followed: list[Node] = []
+    for node in nodes:
+        if node.stage in gone:
+            continue
+        reads = tuple(name for name in sources[node.stage] if name not in gone)
+        if sources[node.stage] and not reads:
+            if not node.optional:
+                raise RegistryError(f"stage {node.stage!r} reads only {', '.join(sources[node.stage])}, which is left out")
+            gone.add(node.stage)
+            followed.append(node)
+        elif reads:
+            kept.append(replace(node, input_from=reads[0] if len(reads) == 1 else reads))  # may be the seed alone
+        else:
+            kept.append(node)
+    return kept, followed
+
+
+def _skip(nodes: list[Node], names: Sequence[str]) -> list[Node]:
+    """``nodes`` without the stages the user named, by tool or by stage (``--skip``)."""
+    needed = {node.tool for node in nodes if not node.optional}
+    # By stage alone when a stage the pipeline needs has the same tool.
+    called = {node.stage: {node.stage} if node.tool in needed else {node.tool, node.stage} for node in nodes if node.optional}
+    leaving = {stage for stage, given in called.items() if given & set(names)}
+    can = sorted({node.stage if node.tool in needed else node.tool for node in nodes if node.optional})
+    for name in names:
+        if not any(name in given for given in called.values()):
+            raise RegistryError(
+                f"cannot skip {name!r}: " + (f"this pipeline can do without {', '.join(can)}" if can else
+                                             "this pipeline has no stage it can do without")
+            )
+    return _without(nodes, leaving)[0] if leaving else nodes
+
+
+def _leave_out_missing(nodes: list[Node], manager: ToolManager, tools_dir: Path) -> tuple[list[Node], list[str]]:
+    """``nodes`` without the optional ones whose tool cannot run, and a warning for each.
+
+    A tool the registry does not list is left out without a word, as gowitness is: whose
+    registry it is chose its tools.
+    """
+    listed = set(manager.registry.names())
+    states = {
+        node.tool: tool_state(manager, node.tool, tools_dir) for node in nodes if node.optional and node.tool in listed
+    }
+    needed = {node.tool for node in nodes if not node.optional}  # without one of those nothing runs: a blocker
+    leaving = [
+        node for node in nodes if node.optional and node.tool not in needed and states.get(node.tool) != "ready"
+    ]
+    if not leaving:
+        return nodes, []
+    kept, followed = _without(nodes, {node.stage for node in leaving})
+    warnings = []
+    for node in leaving:
+        if node.tool in states:
+            also = [other.stage for other in followed if node.stage in stage_sources(nodes)[other.stage]]
+            stages = f"the {' and '.join([node.stage, *also])} stage{'s are' if also else ' is'} left out"
+            warnings.append(f"{node.tool} is {states[node.tool]}, so {stages}: run `cyberfw init {node.tool}`")
+    return kept, warnings
+
+
 def _preflight(
     manager: ToolManager, nodes: list[Node], tools_dir: Path
 ) -> tuple[list[Blocker], list[str], dict[str, str]]:
@@ -153,10 +227,12 @@ def prepare_pipeline(
     ffuf: bool = False,
     gowitness: bool | None = None,
     max_httpx: int = 0,
+    skip: Sequence[str] = (),
 ) -> PreparedPipeline:
     """Build the pipeline's stages and check them before anything runs.
 
-    Every tool must be registered and have an adapter — a YAML pipeline may name
+    ``skip`` leaves out optional stages, by tool or stage name; an optional stage whose
+    tool is not installed is left out too, with a warning. Every other tool must be registered and have an adapter — a YAML pipeline may name
     one the registry (or the code) lacks — else :class:`RegistryError`. Then each
     tool's state, what blocks a stage and what only weakens it.
     """
@@ -171,10 +247,12 @@ def prepare_pipeline(
         ),
         max_httpx=max_httpx,
     )
+    nodes, left_out = _leave_out_missing(_skip(nodes, skip), manager, settings.tools_dir)
     for node in nodes:
         manager.spec(node.tool)
         manager.adapter_class(node.tool)
     blocking, warnings, states = _preflight(manager, nodes, settings.tools_dir)
+    warnings = left_out + warnings
     return PreparedPipeline(
         name=name, target=target, nodes=nodes, blocking=blocking, warnings=warnings, states=states,
         settings=settings, manager=manager,
@@ -185,18 +263,17 @@ def plan_of(prepared: PreparedPipeline) -> Plan:
     """The plan a prepared pipeline would run: each stage, the stage it reads, its
     tool's state and its own scan controls, then what blocks and what weakens it."""
     stages: list[PlanStage] = []
-    previous: str | None = None
+    sources = stage_sources(prepared.nodes)
     for index, node in enumerate(prepared.nodes, start=1):
         controls = (("severity", node.severity), ("tags", node.tags), ("rate", node.rate_limit), ("max", node.max_records))
         stages.append(PlanStage(
             index=index,
             tool=node.tool,
             stage=node.stage,
-            consumes=node.input_from or ("seed" if previous is None else previous),
+            consumes=", ".join(sources[node.stage]) or SEED,
             state=prepared.states[node.tool],
             options=tuple((key, str(value)) for key, value in controls if value),
         ))
-        previous = node.stage
     return Plan(
         name=prepared.name, target=prepared.target, stages=tuple(stages),
         blocking=tuple(prepared.blocking), warnings=tuple(prepared.warnings),
@@ -245,6 +322,14 @@ def wire_observer(engine: PipelineEngine, observer: RunObserver) -> None:
     engine.set_stderr_callback(on_stderr)
 
 
+def send_tool_notes(result: PipelineResult, observer: RunObserver) -> None:
+    """Pass on what the tools had to say about their own runs: an archive that did not
+    answer, a list that was cut."""
+    for ran in result.nodes:
+        for note in ran.notes:
+            observer.on_note(Note("warn", f"{ran.node.tool}: {note}"))
+
+
 def end_scan(manager: ToolManager, observer: RunObserver, result: PipelineResult | None) -> None:
     """Close the tool manager, then end the ``scan`` step with its result (``None``
     when it raised) — the ``done`` goes out even if closing fails."""
@@ -260,8 +345,8 @@ def execute_pipeline(
     """Run the prepared stages, streaming every stage, record and output line to the observer.
 
     The scan is a step of its own: ``start`` before the engine runs and ``done``,
-    carrying the result, after it — also when it raises — then a note for any
-    hosts kept out of scope.
+    carrying the result, after it — also when it raises — then the tools' own notes
+    and one for any hosts kept out of scope.
     The tool manager is closed once the stages have run.
     """
     # The pre-flight already reported any missing optional dependency.
@@ -274,6 +359,7 @@ def execute_pipeline(
         end_scan(prepared.manager, observer, None)
         raise
     end_scan(prepared.manager, observer, result)
+    send_tool_notes(result, observer)
     if result.excluded:
         observer.on_note(Note("info", f"scope: {len(result.excluded)} host(s) excluded"))
     return result

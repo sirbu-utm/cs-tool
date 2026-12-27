@@ -14,7 +14,7 @@ import anyio
 from cyberfw.config import Settings
 from cyberfw.core.events import RunObserver, StepEvent
 from cyberfw.core.finish import run_info, write_reports
-from cyberfw.core.scan import end_scan, wire_observer
+from cyberfw.core.scan import end_scan, send_tool_notes, wire_observer
 from cyberfw.core.sessions import Session
 from cyberfw.manager import ToolManager
 from cyberfw.pipeline.context import SessionContext
@@ -112,6 +112,7 @@ def run_tool_once(
         finished_at=datetime.now(timezone.utc), session=session, scratch=scratch,
     )
     end_scan(manager, observer, ran.result)
+    send_tool_notes(ran.result, observer)
     if session.context is not None:
         session.context.close()
     return ran

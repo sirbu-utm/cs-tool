@@ -12,7 +12,9 @@ stem, next to the built-in Python ones::
         stage: live_http
       - tool: nuclei
         stage: vulns
-        input_from: live_http   # optional: defaults to the previous stage
+        input_from: live_http   # optional: defaults to the previous stage; a list
+                                # names several, `seed` is the pipeline's target
+        optional: true          # optional: left out when the tool is not installed
         max_records: 50         # optional: 0 = unlimited
         severity: critical,high # optional: nuclei -severity for this stage
         tags: cve               # optional: nuclei -tags for this stage
@@ -40,7 +42,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from cyberfw.exceptions import RegistryError
 from cyberfw.pipeline.context import check_stage_files, check_stage_name
-from cyberfw.pipeline.engine import Node
+from cyberfw.pipeline.engine import Node, stage_sources
 
 __all__ = ["NodeSpec", "PipelineSpec", "load_pipeline_file", "discover_pipelines"]
 
@@ -52,7 +54,9 @@ class NodeSpec(BaseModel):
 
     tool: str = Field(min_length=1)
     stage: str = Field(min_length=1)
-    input_from: str | None = None
+    input_from: str | list[str] | None = None
+    #: Leave the stage out, with a warning, when its tool is not installed.
+    optional: bool = False
     max_records: int = Field(default=0, ge=0)
     #: Per-stage scan controls (override the run-wide --severity/--tags/--rate-limit
     #: for this stage); unset falls back to the run-wide value.
@@ -97,25 +101,26 @@ def load_pipeline_file(path: Path) -> list[Node]:
     for node in spec.nodes:
         if node.stage in seen:
             raise RegistryError(f"pipeline {path.name}: stage {node.stage!r} is defined twice")
-        if node.input_from is not None and node.input_from not in seen:
-            raise RegistryError(
-                f"pipeline {path.name}: stage {node.stage!r} has input_from={node.input_from!r}, "
-                f"which is not an earlier stage (known: {sorted(seen) or '<none>'})"
-            )
         seen.add(node.stage)
 
-    return [
+    nodes = [
         Node(
             tool=node.tool,
             stage=node.stage,
             max_records=node.max_records,
-            input_from=node.input_from,
+            input_from=tuple(node.input_from) if isinstance(node.input_from, list) else node.input_from,
+            optional=node.optional,
             severity=node.severity,
             tags=node.tags,
             rate_limit=node.rate_limit,
         )
         for node in spec.nodes
     ]
+    try:
+        stage_sources(nodes)
+    except ValueError as exc:
+        raise RegistryError(f"pipeline {path.name}: {exc}") from exc
+    return nodes
 
 
 def discover_pipelines(pipelines_dir: Path | None) -> dict[str, Path]:

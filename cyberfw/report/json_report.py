@@ -39,6 +39,8 @@ def report_payload(result: PipelineResult, run: RunInfo | None = None) -> dict[s
                 "skipped": nr.skipped,
                 "count": nr.count,
                 "error": nr.error,
+                **({"cut": nr.cut} if nr.cut else {}),
+                **({"notes": nr.notes} if nr.notes else {}),
             }
             for nr in result.nodes
         ],

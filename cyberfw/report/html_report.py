@@ -29,7 +29,7 @@ from urllib.parse import quote
 
 from cyberfw.exceptions import ReportError
 from cyberfw.logging import get_logger
-from cyberfw.pipeline.engine import NodeResult, PipelineResult
+from cyberfw.pipeline.engine import SEED, NodeResult, PipelineResult, stage_sources
 from cyberfw.pipeline.schemas import CveIntel, MailSecurity, ToolRecord, as_int, as_mapping
 from cyberfw.posture.tls import SOON_DAYS, URGENT_DAYS, Cert, certificates
 from cyberfw.report.diff import REAL, RunDiff
@@ -1071,9 +1071,14 @@ _CHECKS = {
 def _scan_section(report: _Report) -> str:
     result, run = report.result, report.run
     rows = []
-    for index, node_result in enumerate(result.nodes):
+    try:
+        sources = stage_sources([node_result.node for node_result in result.nodes])
+    except ValueError:  # a result put together by hand, with a stage missing
+        sources = {}
+    for node_result in result.nodes:
         node = node_result.node
-        source = node.input_from or (result.nodes[index - 1].node.stage if index else run.seed or "the target")
+        target = run.seed or "the target"
+        source = ", ".join(target if name == SEED else name for name in sources.get(node.stage, ())) or target
         limits = [
             f"severity {node.severity}" if node.severity else "",
             f"tags {node.tags}" if node.tags else "",
@@ -1084,9 +1089,9 @@ def _scan_section(report: _Report) -> str:
             _e(" ".join(part for part in (node.tool, run.tool_versions.get(node.tool) or "") if part)),
             _e(source),
             _e(", ".join(part for part in limits if part)),
-            f"{node_result.count:,}",
+            f"{node_result.count:,}" + (f" of {node_result.count + node_result.cut:,}" if node_result.cut else ""),
             _e(_state(node_result)) if node_result.ok else f'<span class="bad">{_state(node_result)}</span>',
-            _e(node_result.error or ""),
+            _lines([part for part in (node_result.error or "", *node_result.notes) if part]),
         ])
     versions = [
         f"{tool} {version or '(version unknown)'}" + (f", from {run.tool_plugins[tool]}" if tool in run.tool_plugins else "")
@@ -1094,7 +1099,7 @@ def _scan_section(report: _Report) -> str:
     ]
     checks = [_CHECKS.get(check, check) for check in result.checks]
     return (
-        (_table(["Stage", "Tool", "Reads", "Limits", "Records", "Outcome", "Error"], rows) if rows
+        (_table(["Stage", "Tool", "Reads", "Limits", "Records", "Outcome", "Notes"], rows) if rows
          else "<p>no stages ran</p>")
         + _pairs([
             ("Tools", _e(", ".join(versions))),

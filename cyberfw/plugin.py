@@ -89,6 +89,11 @@ class ToolContext:
        The session directory, for a tool that writes files of its own (gowitness
        screenshots) — so they live and die with the session's reports.
        ``None`` when the run has no session (an unsaved ``cyberfw run``).
+
+    .. attribute:: work_dir
+       A directory the stages of one pipeline run share and that goes when the run
+       ends: files one tool leaves for the next (the pages katana saves for
+       trufflehog). ``None`` when a tool runs on its own.
     """
 
     target: str | None = None
@@ -99,6 +104,7 @@ class ToolContext:
     #: Optional scan controls (rate limit, nuclei severity/tags); the engine
     #: fills this from settings and every stage receives it.
     controls: ScanControls = field(default_factory=ScanControls)
+    work_dir: Path | None = None
 
 
 class BaseTool(ABC):
@@ -138,6 +144,10 @@ class BaseTool(ABC):
     def __init__(self, spec: ToolSpec, binary: Path) -> None:
         self.spec: ToolSpec = spec
         self.binary: Path = binary
+        #: What the user should know about a run that finished: a source that did not
+        #: answer, a list that was cut. The adapter adds to it while its output is read;
+        #: the console and the report show it.
+        self.notes: list[str] = []
 
     @classmethod
     def missing_requirement(cls, tools_dir: Path | None = None) -> str | None:
@@ -183,12 +193,45 @@ class BaseTool(ABC):
         """
         return inputs
 
+    def inputs_from(self, records: list[ToolRecord], seed: str | None = None) -> list[str]:
+        """The targets this tool takes from the records of the stages it reads.
+
+        Every record's ``target`` by default, but for the old addresses httpx looked up:
+        those are pages, not sites. For a tool that wants something else of the records:
+        tlsx the hosts that answer over TLS, trufflehog the files katana saved. ``seed``
+        is the target of the whole pipeline. The engine drops what is out of scope.
+        """
+        return [record.target for record in records if not getattr(record, "archived", False)]
+
+    #: Seconds to wait before a :meth:`follow_up` run.
+    follow_up_pause: float = 0.0
+
+    def follow_up(self) -> list[str] | None:
+        """Another command to run for the same targets once the last one is done, or ``None``.
+
+        For what one run cannot give: gitleaks's second mode, an archive that did not
+        answer the first time. Its records join the first run's; when it fails, that is
+        a note, not a failed stage. Not asked of a ``per_target`` tool.
+        """
+        return None
+
     @abstractmethod
     def build_cmd(self, ctx: ToolContext) -> list[str]:
         """Return the full argv (including the binary path) to run this tool."""
 
-    def parse_line(self, line: str, lineno: int) -> ToolRecord:
-        """Validate one JSONL stdout line for this tool, with its record model."""
+    def clean_line(self, line: str) -> str:
+        """A stdout line as it may be shown and kept, before anything else reads it.
+
+        For a tool that prints live credentials and cannot be told not to (trufflehog).
+        """
+        return line
+
+    def read_stderr(self, line: str) -> None:  # noqa: B027 - intentional no-op default
+        """Look at a stderr line, to put what matters into :attr:`notes`."""
+
+    def parse_line(self, line: str, lineno: int) -> ToolRecord | None:
+        """Validate one JSONL stdout line for this tool, with its record model.
+        ``None`` leaves the line out: it is the tool's, and not worth a record."""
         if self._record is not None:
             return self._record.from_json(self.name, line, lineno)
         return validate_record(self.name, line, lineno)

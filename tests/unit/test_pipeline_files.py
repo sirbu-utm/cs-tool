@@ -44,6 +44,17 @@ class TestLoadPipelineFile:
         assert nodes[2].max_records == 50
         assert nodes[0].input_from is None and nodes[0].max_records == 0
 
+    def test_a_stage_may_read_several_stages_or_the_seed_and_be_optional(self, tmp_path: Path) -> None:
+        nodes = load_pipeline_file(_write(
+            tmp_path, "graph",
+            "nodes:\n  - {tool: httpx, stage: live}\n  - {tool: katana, stage: crawl, optional: true}\n"
+            "  - {tool: nuclei, stage: vulns, input_from: [live, crawl]}\n"
+            "  - {tool: urlfinder, stage: archive, input_from: seed}\n",
+        ))
+
+        assert [n.input_from for n in nodes] == [None, None, ("live", "crawl"), "seed"]
+        assert [n.optional for n in nodes] == [False, True, False, False]
+
     def test_per_stage_scan_options_are_read(self, tmp_path: Path) -> None:
         path = _write(
             tmp_path, "tuned",

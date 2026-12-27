@@ -355,6 +355,13 @@ def pipeline_cmd(
         ),
     ] = None,
     max_httpx: Annotated[int, typer.Option("--max-httpx", min=0, help="Cap live hosts passed onward (0 = all).")] = 0,
+    skip: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--skip",
+            help="Leave out a stage the pipeline can do without, by tool or stage name; repeatable.",
+        ),
+    ] = None,
     wordlist: Annotated[str | None, typer.Option("--wordlist", "-w", help="Wordlist for the Ffuf stage (required with --ffuf).")] = None,
     session: Annotated[str | None, typer.Option("--session", help="Session id for the context store.")] = None,
     report: Annotated[
@@ -474,7 +481,8 @@ def pipeline_cmd(
     """Run a ready-made pipeline and render HTML/JSON reports.
 
     After the scan: TLS certificates httpx saw are checked for expiry, trust and
-    host-name match; the seed domain is checked for email spoofing (SPF/DMARC —
+    host-name match; the owner of each address and what Shodan knows about it are
+    looked up (--no-network skips it); the seed domain is checked for email spoofing (SPF/DMARC —
     --no-mail skips it); discovered subdomains are checked for a dangling CNAME
     that could be taken over (--no-takeover skips it); CVE findings are rated by
     real-world exploitation
@@ -505,7 +513,9 @@ def pipeline_cmd(
     vt_key = None if plan else _resolve_vt_key(settings, vt_enrich)
     if plan:
         try:
-            dry_run = plan_pipeline(name, target, settings=settings, ffuf=ffuf, gowitness=gowitness, max_httpx=max_httpx)
+            dry_run = plan_pipeline(
+                name, target, settings=settings, ffuf=ffuf, gowitness=gowitness, max_httpx=max_httpx, skip=skip or []
+            )
         except RegistryError as exc:
             console.print(f"[err]{escape(str(exc))}[/err]")
             raise typer.Exit(2) from exc
@@ -553,7 +563,7 @@ def pipeline_cmd(
         outcome = run_pipeline(
             name, target, settings=settings, ffuf=ffuf, wordlist=wordlist, gowitness=gowitness,
             max_httpx=max_httpx, severity=severity, tags=tags, rate_limit=rate_limit, exclude=exclude or [],
-            mail=mail, takeover=takeover, intel=intel, vt_key=vt_key, vt_limit=vt_limit, baseline=baseline,
+            skip=skip or [], mail=mail, takeover=takeover, intel=intel, vt_key=vt_key, vt_limit=vt_limit, baseline=baseline,
             compare=not no_baseline, session=session, save=_decide, force_start=force_start, observer=observer,
         )
     except RegistryError as exc:

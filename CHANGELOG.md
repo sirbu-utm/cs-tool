@@ -7,6 +7,12 @@ the section gets a number and a date, and a GitHub release publishes it to PyPI.
 ## [Unreleased]
 
 ### Added
+- In a YAML pipeline `input_from` takes a list of stages or `seed`, and `optional: true`
+  marks a stage the pipeline can do without.
+- `--skip <tool or stage>` leaves out a stage a pipeline can do without, and so does a
+  tool that is not installed, with a warning.
+- For plugins, still contract 1: `inputs_from`, `follow_up`, `clean_line`, `read_stderr` and
+  `notes` of `BaseTool`, `work_dir` of `ToolContext`; `parse_line` may return `None`.
 - The first start of `./cstool` or `cstool.bat` also brings a browser for the screenshots
   when the computer has no Chrome; only `cyberfw init` did.
 - On Windows nmap installs by itself: with no nmap on `PATH`, `cyberfw init` and the
@@ -37,6 +43,8 @@ the section gets a number and a date, and a GitHub release publishes it to PyPI.
   registration date and network.
 
 ### Changed
+- A stage starts as soon as the stages it reads are done, instead of waiting for every
+  stage that started together with them.
 - The tools wait longer for a slow target and try again instead of dropping it: httpx,
   nuclei and ffuf 30 s per request, naabu and RustScan 3 s per port, subfinder 60 s per
   source, gowitness 180 s per page. The limits are in `registry.yaml`
