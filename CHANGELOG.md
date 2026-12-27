@@ -6,6 +6,8 @@ the section gets a number and a date, and a GitHub release publishes it to PyPI.
 
 ## [Unreleased]
 
+## [2.4.0] — 2026-12-27
+
 ### Changed
 - The keys and passwords gitleaks and trufflehog find are shown and saved as they are; they
   were replaced with `REDACTED`. Mind who gets a report. `--hide-secrets` of `pipeline` and
